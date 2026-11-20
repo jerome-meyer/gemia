@@ -5,10 +5,10 @@ import com.gemio.app.core.database.GemioDatabase
 import com.gemio.app.core.network.BandwidthMonitor
 import com.gemio.app.core.network.NetworkModule
 import com.gemio.app.core.security.SecureVault
+import com.gemio.app.data.remote.AllDebridApi
 import com.gemio.app.data.remote.StremioAddonClient
 import com.gemio.app.data.remote.TmdbApi
 import com.gemio.app.data.remote.TorBoxApi
-import com.gemio.app.data.remote.TorznabClient
 import com.gemio.app.data.remote.TraktApi
 import com.gemio.app.data.repository.GemioDownloadManager
 import com.gemio.app.data.repository.SettingsRepository
@@ -28,8 +28,8 @@ class AppContainer(private val app: Application) {
 
     val tmdbApi: TmdbApi = TmdbApi(okHttpClient)
     val torBoxApi: TorBoxApi = TorBoxApi(okHttpClient)
+    val allDebridApi: AllDebridApi = AllDebridApi(okHttpClient)
     val stremioAddonClient: StremioAddonClient = StremioAddonClient(okHttpClient)
-    val torznabClient: TorznabClient = TorznabClient(okHttpClient)
     val traktApi: TraktApi = TraktApi(okHttpClient)
 
     val settingsRepository: SettingsRepository = SettingsRepository(
@@ -40,8 +40,8 @@ class AppContainer(private val app: Application) {
     val sourceOrchestrator: SourceOrchestrator = SourceOrchestrator(
         stremioAddonClient = stremioAddonClient,
         stremioAddonDao = database.stremioAddonDao(),
-        torznabClient = torznabClient,
         torBoxApi = torBoxApi,
+        allDebridApi = allDebridApi,
         bandwidthMonitor = bandwidthMonitor
     )
 

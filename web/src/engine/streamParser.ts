@@ -255,18 +255,13 @@ export function parseStream(params: ParseStreamParams): StreamSource {
   const sourceReleaseType =
     releaseTypeRegex.exec(combined)?.[1]?.toUpperCase().replace('BLU-RAY', 'BLURAY') ?? null;
 
-  const isPrivateTracker =
-    params.provider === 'C411_PRIVATE' || params.provider === 'TR4KER_PRIVATE';
-
   return {
     id: params.id,
     rawTitle: params.rawTitle.trim(),
     fileName: params.fileName?.trim() ?? null,
     provider: params.provider,
     providerBadge: params.providerBadge,
-    isPrivateTracker,
-    // Téléchargement hors-ligne STRICTEMENT réservé à Torrentio (TorBox public)
-    canDownloadOffline: params.provider === 'TORRENTIO',
+    canDownloadOffline: true,
     infoHash: params.infoHash?.toLowerCase().trim() ?? null,
     magnetUrl: params.magnetUrl ?? null,
     torrentFileUrl: params.torrentFileUrl ?? null,
@@ -283,6 +278,7 @@ export function parseStream(params: ParseStreamParams): StreamSource {
     audio,
     subtitles,
     isCachedOnTorBox: false,
+    isCachedOnAllDebrid: false,
     isRecommendedForNetwork: false,
     estimatedBitrateMbps: null,
     score: 0,

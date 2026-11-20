@@ -1,7 +1,7 @@
 {
   "name": "Gemio",
   "short_name": "Gemio",
-  "description": "Application Web & PWA iOS de streaming personnelle (TorBox, Torrentio, Addons Stremio, TMDB, Trakt, C411, Tr4ker)",
+  "description": "Application Web & PWA iOS de streaming personnelle (TorBox, AllDebrid, Torrentio, Addons Stremio, TMDB, Trakt)",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#06070B",

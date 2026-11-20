@@ -16,7 +16,7 @@ const FAST_NET: NetworkProfile = {
   recommendedMaxBitrateMbps: 35,
 };
 
-test('parseStream sépare Audio et Sous-titres, conserve uniquement les drapeaux et restreint le téléchargement à Torrentio', () => {
+test('parseStream sépare Audio et Sous-titres et conserve uniquement les drapeaux', () => {
   const torrentio = parseStream({
     id: 't1',
     rawTitle:
@@ -33,26 +33,23 @@ test('parseStream sépare Audio et Sous-titres, conserve uniquement les drapeaux
   assert.ok(torrentio.audio.flags.includes('🇫🇷'));
   assert.equal(torrentio.canDownloadOffline, true);
 
-  const c411 = parseStream({
-    id: 'c1',
+  const addon = parseStream({
+    id: 'a1',
     rawTitle: 'Movie.2026.VOSTFR.1080p.WEB.x264-TEAM.mkv',
-    provider: 'C411_PRIVATE',
-    providerBadge: 'C411 (Privé)',
+    provider: 'STREMIO_ADDON',
+    providerBadge: 'Addon Stremio',
     infoHash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
   });
 
-  assert.equal(c411.isPrivateTracker, true);
-  assert.equal(c411.canDownloadOffline, false);
-  assert.equal(c411.subtitles.hasFrench, true);
-  assert.ok(c411.subtitles.flags.includes('🇫🇷'));
+  assert.equal(addon.subtitles.hasFrench, true);
+  assert.ok(addon.subtitles.flags.includes('🇫🇷'));
 });
 
-test('maxResultsForProviders et rankAndFilterStreams appliquent les plafonds stricts (10 pour 1 source, 15 pour 0/2/3)', () => {
+test('maxResultsForProviders et rankAndFilterStreams appliquent les plafonds stricts (10 pour 1 source, 15 pour 0/2)', () => {
   assert.equal(maxResultsForProviders([]), 15);
   assert.equal(maxResultsForProviders(['TORRENTIO']), 10);
-  assert.equal(maxResultsForProviders(['C411']), 10);
-  assert.equal(maxResultsForProviders(['TORRENTIO', 'C411']), 15);
-  assert.equal(maxResultsForProviders(['TORRENTIO', 'C411', 'TR4KER']), 15);
+  assert.equal(maxResultsForProviders(['STREMIO_ADDON']), 10);
+  assert.equal(maxResultsForProviders(['TORRENTIO', 'STREMIO_ADDON']), 15);
 
   const sources: StreamSource[] = [];
   for (let i = 0; i < 20; i++) {
@@ -69,10 +66,10 @@ test('maxResultsForProviders et rankAndFilterStreams appliquent les plafonds str
     );
     sources.push(
       parseStream({
-        id: `c411:${i}`,
+        id: `addon:${i}`,
         rawTitle: `Film.2026.MULTI.VFF.1080p.BluRay.x265-${i}.mkv`,
-        provider: 'C411_PRIVATE',
-        providerBadge: 'C411 (Privé)',
+        provider: 'STREMIO_ADDON',
+        providerBadge: 'Comet',
         infoHash: `${String(i).padStart(2, '0')}bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`,
         explicitSizeBytes: 6_000_000_000,
         explicitSeeders: 30 + i,
@@ -100,7 +97,7 @@ test('maxResultsForProviders et rankAndFilterStreams appliquent les plafonds str
     FAST_NET,
     DEFAULT_SETTINGS,
     'ALL_ELIGIBLE',
-    ['TORRENTIO', 'C411'],
+    ['TORRENTIO', 'STREMIO_ADDON'],
   );
   assert.equal(twoProviders.length, 15);
 });

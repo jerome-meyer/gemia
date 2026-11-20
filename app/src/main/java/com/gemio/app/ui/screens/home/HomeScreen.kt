@@ -171,8 +171,8 @@ fun HomeScreen(
                 }
             }
 
-            // Carte d'accueil sobre si TorBox ou TMDB ne sont pas encore configurés
-            if (settings != null && (!settings!!.isTmdbConfigured || !settings!!.isTorBoxConfigured)) {
+            // Carte d'accueil sobre si ni TorBox/AllDebrid ni TMDB ne sont encore configurés
+            if (settings != null && (!settings!!.isTmdbConfigured || !settings!!.hasAnyDebridConfigured)) {
                 item(key = "onboarding_card") {
                     ContentSurfaceCard(
                         modifier = Modifier
@@ -190,9 +190,9 @@ fun HomeScreen(
                             Text(
                                 text = buildString {
                                     append("Configurez vos clés personnelles dans Réglages (stockage chiffré Android Keystore) :")
-                                    if (!settings!!.isTorBoxConfigured) append("\n• Clé API TorBox (Option B souveraine)")
+                                    if (!settings!!.hasAnyDebridConfigured) append("\n• Clé API TorBox et/ou AllDebrid (Option B souveraine)")
                                     if (!settings!!.isTmdbConfigured) append("\n• Clé API TMDB (catalogue Films, Séries & Animés)")
-                                    append("\n• Facultatif : Trakt, Addons Stremio, c411.org, tr4ker.net")
+                                    append("\n• Facultatif : Trakt, Addons Stremio")
                                 },
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp,

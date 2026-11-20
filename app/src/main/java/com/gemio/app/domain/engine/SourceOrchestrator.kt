@@ -3,10 +3,11 @@ package com.gemio.app.domain.engine
 import com.gemio.app.core.database.StremioAddonDao
 import com.gemio.app.core.network.BandwidthMonitor
 import com.gemio.app.core.network.NetworkProfile
+import com.gemio.app.data.remote.AllDebridApi
 import com.gemio.app.data.remote.StremioAddonClient
 import com.gemio.app.data.remote.TorBoxApi
-import com.gemio.app.data.remote.TorznabClient
 import com.gemio.app.domain.model.AppSettings
+import com.gemio.app.domain.model.DebridProvider
 import com.gemio.app.domain.model.MediaDetail
 import com.gemio.app.domain.model.ProviderFilter
 import com.gemio.app.domain.model.ResolvedPlayback
@@ -21,27 +22,21 @@ data class SourceSearchResult(
     val allRawSources: List<StreamSource>,
     val rankedSources: List<StreamSource>,
     val networkProfile: NetworkProfile,
-    val privateTrackersQueried: Boolean,
-    val privateTrackersAvailable: Boolean,
-    val usedAutomaticPrivateFallback: Boolean,
     val torrentioCount: Int = 0,
-    val addonCount: Int = 0,
-    val c411Count: Int = 0,
-    val tr4kerCount: Int = 0
+    val addonCount: Int = 0
 )
 
 /**
- * Orchestre la recherche en cascade (Option B) :
+ * Orchestre la recherche souveraine (Option B) :
  * 1) Torrentio (sans clé API) + Addons Stremio activés
- * 2) Vérification de cache instantané directement sur TorBox (checkcached)
- * 3) Fallback contrôlé vers les trackers privés (c411.org / tr4ker.net) UNIQUEMENT
- *    si nécessaire ou sur demande explicite, pour protéger le ratio.
+ * 2) Vérification du cache en parallèle sur TorBox et/ou AllDebrid selon les clés configurées
+ * 3) Résolution directe via le débrideur choisi (TorBox ou AllDebrid) avec bascule automatique si les deux sont configurés.
  */
 class SourceOrchestrator(
     private val stremioAddonClient: StremioAddonClient,
     private val stremioAddonDao: StremioAddonDao,
-    private val torznabClient: TorznabClient,
     private val torBoxApi: TorBoxApi,
+    private val allDebridApi: AllDebridApi,
     private val bandwidthMonitor: BandwidthMonitor
 ) {
 
@@ -50,7 +45,6 @@ class SourceOrchestrator(
         settings: AppSettings,
         season: Int? = null,
         episode: Int? = null,
-        includePrivateTrackersExplicitly: Boolean = false,
         filterMode: StreamFilterMode = StreamFilterMode.ALL_ELIGIBLE,
         selectedProviders: Set<ProviderFilter> = emptySet()
     ): SourceSearchResult = coroutineScope {
@@ -75,32 +69,15 @@ class SourceOrchestrator(
             emptyList()
         }
 
-        // 2. Vérification du cache TorBox sur les sources publiques
-        val publicWithCache = markTorBoxCache(publicStreams, settings.torBoxApiKey)
+        // 2. Vérification parallèle du cache sur TorBox et AllDebrid
+        val streamsWithCache = markDebridCache(
+            sources = publicStreams,
+            torBoxApiKey = settings.torBoxApiKey,
+            allDebridApiKey = settings.allDebridApiKey
+        )
 
-        // Vérifie si Torrentio/Addons ont déjà au moins une source VF/VFF/MULTI en cache TorBox
-        val hasCachedPublicFrenchAudio = publicWithCache.any {
-            it.audio.isFrenchAudio && it.isCachedOnTorBox
-        }
-
-        // 3. Décision de cascade anti-ratio pour les trackers privés
-        val privateAvailable = settings.hasAnyPrivateTrackerConfigured
-        val shouldQueryPrivate = privateAvailable && (
-            includePrivateTrackersExplicitly ||
-                !settings.privateTrackersFallbackOnly ||
-                !hasCachedPublicFrenchAudio
-            )
-
-        val privateWithCache = if (shouldQueryPrivate) {
-            val privateRaw = queryPrivateTrackers(detail, settings, season, episode)
-            markTorBoxCache(privateRaw, settings.torBoxApiKey)
-        } else {
-            emptyList()
-        }
-
-        val combinedRaw = publicWithCache + privateWithCache
         val ranked = StreamRanker.rankAndFilter(
-            rawSources = combinedRaw,
+            rawSources = streamsWithCache,
             runtimeMinutes = detail.runtimeMinutes,
             networkProfile = networkProfile,
             settings = settings,
@@ -109,16 +86,11 @@ class SourceOrchestrator(
         )
 
         SourceSearchResult(
-            allRawSources = combinedRaw,
+            allRawSources = streamsWithCache,
             rankedSources = ranked,
             networkProfile = networkProfile,
-            privateTrackersQueried = shouldQueryPrivate,
-            privateTrackersAvailable = privateAvailable,
-            usedAutomaticPrivateFallback = shouldQueryPrivate && !includePrivateTrackersExplicitly && settings.privateTrackersFallbackOnly,
-            torrentioCount = combinedRaw.count { it.provider == SourceProvider.TORRENTIO },
-            addonCount = combinedRaw.count { it.provider == SourceProvider.STREMIO_ADDON },
-            c411Count = combinedRaw.count { it.provider == SourceProvider.C411_PRIVATE },
-            tr4kerCount = combinedRaw.count { it.provider == SourceProvider.TR4KER_PRIVATE }
+            torrentioCount = streamsWithCache.count { it.provider == SourceProvider.TORRENTIO },
+            addonCount = streamsWithCache.count { it.provider == SourceProvider.STREMIO_ADDON }
         )
     }
 
@@ -140,8 +112,7 @@ class SourceOrchestrator(
     }
 
     /**
-     * Résout un StreamSource en lien HTTPS CDN TorBox frais prêt pour la lecture ou le téléchargement.
-     * Utilise seed=2 pour les trackers privés afin de respecter le ratio.
+     * Résout un StreamSource en lien HTTPS CDN frais via TorBox ou AllDebrid.
      */
     suspend fun resolvePlayback(
         source: StreamSource,
@@ -158,18 +129,62 @@ class SourceOrchestrator(
                 title = title,
                 subtitle = subtitle,
                 isFromCache = true,
+                debridProvider = settings.preferredDebrid,
                 source = source
             )
         }
 
-        val apiKey = settings.torBoxApiKey
-        if (apiKey.isBlank()) {
-            error("Configurez votre clé API TorBox dans les Paramètres pour lancer la lecture.")
+        val hasTorBox = settings.isTorBoxConfigured
+        val hasAllDebrid = settings.isAllDebridConfigured
+        if (!hasTorBox && !hasAllDebrid) {
+            error("Configurez votre clé API TorBox ou AllDebrid dans Réglages pour lancer la lecture.")
         }
 
-        val seedMode = if (source.provider.isPrivateTracker) 2 else 1
+        // Ordre intelligent : priorise le service où le flux est déjà en cache, sinon le service préféré
+        val providerOrder = buildList {
+            when {
+                source.isCachedOnTorBox && !source.isCachedOnAllDebrid && hasTorBox -> {
+                    add(DebridProvider.TORBOX)
+                    if (hasAllDebrid) add(DebridProvider.ALLDEBRID)
+                }
+                source.isCachedOnAllDebrid && !source.isCachedOnTorBox && hasAllDebrid -> {
+                    add(DebridProvider.ALLDEBRID)
+                    if (hasTorBox) add(DebridProvider.TORBOX)
+                }
+                settings.preferredDebrid == DebridProvider.ALLDEBRID -> {
+                    if (hasAllDebrid) add(DebridProvider.ALLDEBRID)
+                    if (hasTorBox) add(DebridProvider.TORBOX)
+                }
+                else -> {
+                    if (hasTorBox) add(DebridProvider.TORBOX)
+                    if (hasAllDebrid) add(DebridProvider.ALLDEBRID)
+                }
+            }
+        }
 
-        // Si le hash est déjà présent dans la liste TorBox de l'utilisateur, on le réutilise directement
+        var lastError: Throwable? = null
+        for (provider in providerOrder) {
+            val attempt = runCatching {
+                when (provider) {
+                    DebridProvider.TORBOX -> resolveWithTorBox(source, title, subtitle, settings.torBoxApiKey, season, episode)
+                    DebridProvider.ALLDEBRID -> resolveWithAllDebrid(source, title, subtitle, settings.allDebridApiKey, season, episode)
+                }
+            }
+            if (attempt.isSuccess) return attempt.getOrThrow()
+            lastError = attempt.exceptionOrNull()
+        }
+
+        throw lastError ?: IllegalStateException("Impossible de résoudre le flux via TorBox / AllDebrid.")
+    }
+
+    private suspend fun resolveWithTorBox(
+        source: StreamSource,
+        title: String,
+        subtitle: String?,
+        apiKey: String,
+        season: Int?,
+        episode: Int?
+    ): ResolvedPlayback {
         val existing = source.infoHash?.let { hash ->
             runCatching { torBoxApi.getMyTorrents(apiKey) }.getOrDefault(emptyList())
                 .firstOrNull { it.hash.equals(hash, ignoreCase = true) && it.files.isNotEmpty() }
@@ -177,20 +192,6 @@ class SourceOrchestrator(
 
         val torrentId = if (existing != null) {
             existing.id
-        } else if (source.provider.isPrivateTracker && !source.torrentFileUrl.isNullOrBlank() && !source.isCachedOnTorBox) {
-            // Tracker privé non caché : téléchargement du .torrent avec passkey puis envoi à TorBox (seed=2)
-            val trackerApiKey = when (source.provider) {
-                SourceProvider.C411_PRIVATE -> settings.c411ApiKey
-                SourceProvider.TR4KER_PRIVATE -> settings.tr4kerApiKey
-                else -> null
-            }
-            val torrentBytes = torznabClient.downloadTorrentBytes(source.torrentFileUrl, trackerApiKey)
-            torBoxApi.createTorrentFromBytes(
-                apiKey = apiKey,
-                torrentBytes = torrentBytes,
-                fileName = "${source.fileName ?: "release"}.torrent",
-                seedMode = 2
-            )
         } else {
             val magnet = source.magnetUrl
                 ?: source.infoHash?.let { "magnet:?xt=urn:btih:$it" }
@@ -198,7 +199,7 @@ class SourceOrchestrator(
             torBoxApi.createTorrentFromMagnet(
                 apiKey = apiKey,
                 magnet = magnet,
-                seedMode = seedMode
+                seedMode = 1
             )
         }
 
@@ -219,64 +220,80 @@ class SourceOrchestrator(
             fileId = resolvedFileId,
             infoHash = source.infoHash,
             isFromCache = source.isCachedOnTorBox || existing != null,
+            debridProvider = DebridProvider.TORBOX,
             source = source
         )
     }
 
-    private suspend fun queryPrivateTrackers(
-        detail: MediaDetail,
-        settings: AppSettings,
+    private suspend fun resolveWithAllDebrid(
+        source: StreamSource,
+        title: String,
+        subtitle: String?,
+        apiKey: String,
         season: Int?,
         episode: Int?
-    ): List<StreamSource> = coroutineScope {
-        val jobs = buildList {
-            if (settings.c411Enabled && settings.c411ApiKey.isNotBlank()) {
-                add(async {
-                    torznabClient.search(
-                        baseUrl = settings.c411BaseUrl,
-                        apiKey = settings.c411ApiKey,
-                        provider = SourceProvider.C411_PRIVATE,
-                        title = detail.item.title,
-                        originalTitle = detail.item.originalTitle,
-                        tmdbId = detail.item.id,
-                        imdbId = detail.imdbId,
-                        mediaType = detail.item.mediaType,
-                        season = season,
-                        episode = episode
-                    )
-                })
-            }
-            if (settings.tr4kerEnabled && settings.tr4kerApiKey.isNotBlank()) {
-                add(async {
-                    torznabClient.search(
-                        baseUrl = settings.tr4kerBaseUrl,
-                        apiKey = settings.tr4kerApiKey,
-                        provider = SourceProvider.TR4KER_PRIVATE,
-                        title = detail.item.title,
-                        originalTitle = detail.item.originalTitle,
-                        tmdbId = detail.item.id,
-                        imdbId = detail.imdbId,
-                        mediaType = detail.item.mediaType,
-                        season = season,
-                        episode = episode
-                    )
-                })
-            }
+    ): ResolvedPlayback {
+        val existing = source.infoHash?.let { hash ->
+            runCatching { allDebridApi.getMyMagnets(apiKey) }.getOrDefault(emptyList())
+                .firstOrNull { it.hash.equals(hash, ignoreCase = true) && it.cached }
         }
-        jobs.awaitAll().flatten()
+
+        val magnetId = if (existing != null) {
+            existing.id
+        } else {
+            val magnet = source.magnetUrl
+                ?: source.infoHash?.let { "magnet:?xt=urn:btih:$it" }
+                ?: error("Source invalide : aucun hash ou magnet disponible.")
+            allDebridApi.uploadMagnet(apiKey, magnet)
+        }
+
+        val (resolvedMagnetId, resolvedFileId, directUrl) = allDebridApi.resolveStreamUrlForMagnet(
+            apiKey = apiKey,
+            magnetId = magnetId,
+            preferredFileIdx = source.fileIdx,
+            preferredFileName = source.fileName,
+            season = season,
+            episode = episode
+        )
+
+        return ResolvedPlayback(
+            streamUrl = directUrl,
+            title = title,
+            subtitle = subtitle,
+            torrentId = resolvedMagnetId,
+            fileId = resolvedFileId,
+            infoHash = source.infoHash,
+            isFromCache = source.isCachedOnAllDebrid || existing != null,
+            debridProvider = DebridProvider.ALLDEBRID,
+            source = source
+        )
     }
 
-    private suspend fun markTorBoxCache(
+    private suspend fun markDebridCache(
         sources: List<StreamSource>,
-        torBoxApiKey: String
-    ): List<StreamSource> {
-        if (torBoxApiKey.isBlank() || sources.isEmpty()) return sources
+        torBoxApiKey: String,
+        allDebridApiKey: String
+    ): List<StreamSource> = coroutineScope {
+        if (sources.isEmpty()) return@coroutineScope sources
         val hashes = sources.mapNotNull { it.infoHash }.distinct()
-        if (hashes.isEmpty()) return sources
-        val cachedHashes = torBoxApi.checkCached(torBoxApiKey, hashes)
-        return sources.map { src ->
-            val cached = src.infoHash != null && src.infoHash.lowercase() in cachedHashes
-            src.copy(isCachedOnTorBox = cached)
+        if (hashes.isEmpty()) return@coroutineScope sources
+
+        val torBoxJob = async {
+            if (torBoxApiKey.isNotBlank()) torBoxApi.checkCached(torBoxApiKey, hashes) else emptySet()
+        }
+        val allDebridJob = async {
+            if (allDebridApiKey.isNotBlank()) allDebridApi.checkCached(allDebridApiKey, hashes) else emptySet()
+        }
+
+        val torBoxCached = torBoxJob.await()
+        val allDebridCached = allDebridJob.await()
+
+        sources.map { src ->
+            val h = src.infoHash?.lowercase()
+            src.copy(
+                isCachedOnTorBox = h != null && h in torBoxCached,
+                isCachedOnAllDebrid = h != null && h in allDebridCached
+            )
         }
     }
 }

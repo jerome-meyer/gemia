@@ -1,10 +1,23 @@
 package com.gemio.app.domain.model
 
+enum class DebridProvider(val displayName: String) {
+    TORBOX("TorBox"),
+    ALLDEBRID("AllDebrid")
+}
+
 data class TorBoxUser(
     val email: String,
     val planName: String,
     val totalDownloadedBytes: Long,
     val isSubscribed: Boolean
+)
+
+data class AllDebridUser(
+    val username: String,
+    val email: String,
+    val planName: String,
+    val isPremium: Boolean,
+    val fidelityPoints: Int = 0
 )
 
 data class TorBoxFile(
@@ -23,7 +36,8 @@ data class TorBoxTorrent(
     val downloadState: String,
     val cached: Boolean,
     val active: Boolean,
-    val files: List<TorBoxFile>
+    val files: List<TorBoxFile>,
+    val debridProvider: DebridProvider = DebridProvider.TORBOX
 )
 
 data class ResolvedPlayback(
@@ -34,5 +48,6 @@ data class ResolvedPlayback(
     val fileId: Int? = null,
     val infoHash: String? = null,
     val isFromCache: Boolean = true,
+    val debridProvider: DebridProvider = DebridProvider.TORBOX,
     val source: StreamSource
 )

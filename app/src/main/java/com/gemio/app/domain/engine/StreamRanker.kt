@@ -9,19 +9,18 @@ import com.gemio.app.domain.model.StreamSource
 
 /**
  * Classe, filtre, limite et recommande les sources selon :
- * 1. La protection ratio (Torrentio/Addons avant Trackers Privés non cachés)
- * 2. Le cache instantané TorBox
- * 3. La hiérarchie langue : VFF > MULTI-FR > VF > VFQ > VOSTFR > VOSTA (minimum obligatoire si activé)
- * 4. La qualité adaptée au débit internet (autorisant 480p minimum pour les vieux contenus)
- * 5. Les plafonds stricts d'affichage :
+ * 1. Le cache instantané TorBox / AllDebrid
+ * 2. La hiérarchie langue : VFF > MULTI-FR > VF > VFQ > VOSTFR > VOSTA (minimum obligatoire si activé)
+ * 3. La qualité adaptée au débit internet (autorisant 480p minimum pour les vieux contenus)
+ * 4. Les plafonds stricts d'affichage :
  *    - 1 source sélectionnée -> max 10 résultats
- *    - 2 sources ou 3 / sans filtre source -> max 15 résultats
+ *    - 2 sources ou sans filtre source -> max 15 résultats
  */
 object StreamRanker {
 
     fun maxResultsFor(selectedProviders: Set<ProviderFilter>): Int = when (selectedProviders.size) {
         1 -> 10
-        else -> 15 // 0 (toutes mélangées), 2, ou 3 sources -> 15 max
+        else -> 15
     }
 
     fun rankAndFilter(
@@ -34,14 +33,13 @@ object StreamRanker {
     ): List<StreamSource> {
         val durationSeconds = ((runtimeMinutes ?: 105).coerceAtLeast(15)) * 60.0
 
-        // 1. Dédoublonnage intelligent par infoHash (en gardant la source non-privée / la mieux renseignée)
+        // 1. Dédoublonnage intelligent par infoHash
         val deduplicated = rawSources
             .groupBy { it.infoHash ?: it.id }
             .values
             .map { group ->
                 group.sortedWith(
-                    compareByDescending<StreamSource> { !it.provider.isPrivateTracker }
-                        .thenByDescending { it.isCachedOnTorBox }
+                    compareByDescending<StreamSource> { it.isCached }
                         .thenByDescending { it.audio.variant.priority }
                         .thenByDescending { if (it.subtitles.isKnown) 1 else 0 }
                 ).first()
@@ -64,7 +62,7 @@ object StreamRanker {
             )
         }
 
-        // 3. Filtrage par provenance (multi-sélection) + filtre langue/cache
+        // 3. Filtrage par provenance + filtre langue/cache
         val filtered = scored.filter { source ->
             val providerOk = selectedProviders.isEmpty() || selectedProviders.any { it.matches(source.provider) }
             if (!providerOk) return@filter false
@@ -72,7 +70,7 @@ object StreamRanker {
             val meetsMinRes = source.resolution == 0 || source.resolution >= settings.minResolution
             when (filterMode) {
                 StreamFilterMode.SHOW_EVERYTHING -> true
-                StreamFilterMode.CACHED_ONLY -> source.isCachedOnTorBox && meetsMinRes
+                StreamFilterMode.CACHED_ONLY -> source.isCached && meetsMinRes
                 StreamFilterMode.FRENCH_AUDIO_ONLY -> source.audio.isFrenchAudio && meetsMinRes
                 StreamFilterMode.VOSTFR_ONLY -> source.subtitles.hasFrench && meetsMinRes
                 StreamFilterMode.ALL_ELIGIBLE -> {
@@ -86,7 +84,7 @@ object StreamRanker {
             }
         }
 
-        // 4. Tri décroissant + application du plafond strict (10 si 1 source, 15 si 2/3 ou mélangées)
+        // 4. Tri décroissant + application du plafond strict (10 si 1 source, 15 sinon)
         val maxLimit = maxResultsFor(selectedProviders)
         val sorted = filtered.sortedByDescending { it.score }.take(maxLimit)
 
@@ -96,8 +94,7 @@ object StreamRanker {
         val bestRecommendedId = sorted.firstOrNull { src ->
             val br = src.estimatedBitrateMbps ?: 10.0
             br <= networkProfile.recommendedMaxBitrateMbps &&
-                src.resolution <= networkProfile.recommendedMaxRes &&
-                (!src.provider.isPrivateTracker || src.isCachedOnTorBox)
+                src.resolution <= networkProfile.recommendedMaxRes
         }?.id ?: sorted.firstOrNull()?.id
 
         return sorted.map { src ->
@@ -111,19 +108,10 @@ object StreamRanker {
         fitsNetwork: Boolean,
         settings: AppSettings
     ): Int {
-        var score = 0
+        var score = 250
 
-        // Priorité anti-ratio : Torrentio & Addons publics avant trackers privés
-        score += if (!source.provider.isPrivateTracker) {
-            250
-        } else if (source.isCachedOnTorBox) {
-            210 // En cache sur TorBox = 0 impact ratio
-        } else {
-            50 // Tracker privé non caché : en dernier recours
-        }
-
-        // Cache TorBox instantané
-        if (source.isCachedOnTorBox) score += 300
+        // Cache instantané TorBox ou AllDebrid
+        if (source.isCached) score += 300
 
         // Hiérarchie linguistique stricte
         score += when (source.audio.variant) {
@@ -156,12 +144,11 @@ object StreamRanker {
             if (fitsNetwork) {
                 score += 95
             } else {
-                // Pénalité proportionnelle au dépassement du débit dispo
                 score -= 70
             }
         }
 
-        // Santé du torrent (utile si non caché)
+        // Santé du torrent
         score += (source.seeders.coerceAtMost(100) / 5)
 
         return score

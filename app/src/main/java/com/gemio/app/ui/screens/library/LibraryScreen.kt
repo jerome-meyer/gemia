@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gemio.app.AppContainer
+import com.gemio.app.domain.model.DebridProvider
 import com.gemio.app.domain.model.MediaItem
 import com.gemio.app.domain.model.MediaType
 import com.gemio.app.domain.model.TorBoxTorrent
@@ -87,23 +88,39 @@ fun LibraryScreen(
     val pad = glassPaddingForTv(isTv)
 
     fun refreshCloud() {
-        val key = settings?.torBoxApiKey.orEmpty()
-        if (key.isBlank()) {
-            cloudError = "Ajoutez votre clé API TorBox dans Réglages."
+        val torBoxKey = settings?.torBoxApiKey.orEmpty()
+        val allDebridKey = settings?.allDebridApiKey.orEmpty()
+        if (torBoxKey.isBlank() && allDebridKey.isBlank()) {
+            cloudError = "Ajoutez votre clé API TorBox ou AllDebrid dans Réglages."
             return
         }
         scope.launch {
             loadingCloud = true
             cloudError = null
-            runCatching { container.torBoxApi.getMyTorrents(key) }
-                .onSuccess { cloudTorrents = it }
-                .onFailure { cloudError = it.message ?: "Erreur Cloud TorBox" }
+            val combined = mutableListOf<TorBoxTorrent>()
+            val errors = mutableListOf<String>()
+
+            if (torBoxKey.isNotBlank()) {
+                runCatching { container.torBoxApi.getMyTorrents(torBoxKey) }
+                    .onSuccess { combined += it }
+                    .onFailure { errors += (it.message ?: "Erreur TorBox") }
+            }
+            if (allDebridKey.isNotBlank()) {
+                runCatching { container.allDebridApi.getMyMagnets(allDebridKey) }
+                    .onSuccess { combined += it }
+                    .onFailure { errors += (it.message ?: "Erreur AllDebrid") }
+            }
+
+            cloudTorrents = combined
+            if (combined.isEmpty() && errors.isNotEmpty()) {
+                cloudError = errors.joinToString(" · ")
+            }
             loadingCloud = false
         }
     }
 
-    LaunchedEffect(selectedTab, settings?.torBoxApiKey) {
-        if (selectedTab == 2 && settings?.isTorBoxConfigured == true) {
+    LaunchedEffect(selectedTab, settings?.torBoxApiKey, settings?.allDebridApiKey) {
+        if (selectedTab == 2 && settings?.hasAnyDebridConfigured == true) {
             refreshCloud()
         }
     }
@@ -137,7 +154,7 @@ fun LibraryScreen(
                 val tabs = listOf(
                     "Ma Liste (${favorites.size})",
                     "Historique (${history.size})",
-                    "Cloud TorBox",
+                    "Cloud TorBox / AllDebrid",
                     "Hors-ligne (${downloads.size})"
                 )
                 items(tabs.indices.toList(), key = { it }) { idx ->
@@ -204,7 +221,7 @@ fun LibraryScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.Cloud, contentDescription = null, tint = GemioColors.TextSecondary, modifier = Modifier.size(18.dp))
-                            Text("Torrents actifs sur TorBox", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text("Torrents & Magnets actifs (TorBox / AllDebrid)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         }
                         LiquidGlassButton(
                             onClick = { refreshCloud() },
@@ -219,12 +236,12 @@ fun LibraryScreen(
                             CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
                         }
                         cloudError != null -> EmptyLibraryMessage(cloudError.orEmpty())
-                        cloudTorrents.isEmpty() -> EmptyLibraryMessage("Votre cloud TorBox est actuellement vide.")
+                        cloudTorrents.isEmpty() -> EmptyLibraryMessage("Votre cloud TorBox / AllDebrid est actuellement vide.")
                         else -> LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(cloudTorrents, key = { it.id }) { torrent ->
+                            items(cloudTorrents, key = { "${it.debridProvider.name}:${it.id}" }) { torrent ->
                                 ContentSurfaceCard(shape = RoundedCornerShape(18.dp)) {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Text(
@@ -237,6 +254,10 @@ fun LibraryScreen(
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             LiquidGlassBadge(
+                                                torrent.debridProvider.displayName,
+                                                GemioColors.CyanGlow
+                                            )
+                                            LiquidGlassBadge(
                                                 "${(torrent.progress * 100).toInt()}% · ${torrent.downloadState}",
                                                 if (torrent.progress >= 0.99 || torrent.cached) GemioColors.EmeraldCache else GemioColors.AmberWarn
                                             )
@@ -246,14 +267,20 @@ fun LibraryScreen(
                                             )
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            if (torrent.files.isNotEmpty()) {
+                                            if (torrent.files.isNotEmpty() || torrent.cached) {
                                                 LiquidGlassButton(
                                                     onClick = {
-                                                        val key = settings?.torBoxApiKey.orEmpty()
                                                         scope.launch {
                                                             runCatching {
-                                                                val (_, _, url) = container.torBoxApi.resolveStreamUrlForTorrent(key, torrent.id)
-                                                                url
+                                                                if (torrent.debridProvider == DebridProvider.ALLDEBRID) {
+                                                                    val key = settings?.allDebridApiKey.orEmpty()
+                                                                    val (_, _, url) = container.allDebridApi.resolveStreamUrlForMagnet(key, torrent.id)
+                                                                    url
+                                                                } else {
+                                                                    val key = settings?.torBoxApiKey.orEmpty()
+                                                                    val (_, _, url) = container.torBoxApi.resolveStreamUrlForTorrent(key, torrent.id)
+                                                                    url
+                                                                }
                                                             }.onSuccess { url ->
                                                                 context.startActivity(
                                                                     PlayerActivity.createIntent(
@@ -278,9 +305,12 @@ fun LibraryScreen(
                                             }
                                             LiquidGlassButton(
                                                 onClick = {
-                                                    val key = settings?.torBoxApiKey.orEmpty()
                                                     scope.launch {
-                                                        container.torBoxApi.deleteTorrent(key, torrent.id)
+                                                        if (torrent.debridProvider == DebridProvider.ALLDEBRID) {
+                                                            container.allDebridApi.deleteMagnet(settings?.allDebridApiKey.orEmpty(), torrent.id)
+                                                        } else {
+                                                            container.torBoxApi.deleteTorrent(settings?.torBoxApiKey.orEmpty(), torrent.id)
+                                                        }
                                                         refreshCloud()
                                                     }
                                                 },
@@ -297,7 +327,7 @@ fun LibraryScreen(
                 }
                 3 -> {
                     Text(
-                        text = "Exclusivement réservés aux sources Torrentio / TorBox (jamais depuis vos trackers privés).",
+                        text = "Fichiers téléchargés hors-ligne via TorBox ou AllDebrid.",
                         color = GemioColors.TextMuted,
                         fontSize = 13.sp
                     )

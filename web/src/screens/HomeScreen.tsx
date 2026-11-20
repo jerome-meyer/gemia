@@ -112,8 +112,8 @@ export function HomeScreen({
             <h1 className="type-display mt-2 text-white">Bienvenue sur Gemio Web & iOS</h1>
             <p className="mt-3 text-[0.92rem] leading-relaxed text-white/70">
               Ajoutez votre clé API <strong>TMDB</strong> (catalogue) et votre clé{' '}
-              <strong>TorBox</strong> (streaming direct) dans les réglages. Vos clés restent
-              stockées localement dans votre navigateur.
+              <strong>TorBox</strong> et/ou <strong>AllDebrid</strong> (streaming direct) dans les
+              réglages. Vos clés restent stockées localement dans votre navigateur.
             </p>
             <div className="mt-4 grid gap-2.5 sm:grid-cols-2 text-[0.8rem] text-white/75">
               <div className="rounded-2xl bg-white/[0.04] p-3 border border-white/8">
@@ -123,9 +123,9 @@ export function HomeScreen({
                 </p>
               </div>
               <div className="rounded-2xl bg-white/[0.04] p-3 border border-white/8">
-                <div className="font-semibold text-white">Trackers privés protégés</div>
+                <div className="font-semibold text-white">Débridage direct TorBox & AllDebrid</div>
                 <p className="mt-1 text-white/60">
-                  Torrentio prioritaire, C411 et Tr4ker en renfort avec confirmation et seed=2.
+                  Torrentio & Addons Stremio en Option B souveraine, synchronisation Trakt et Cloud.
                 </p>
               </div>
             </div>

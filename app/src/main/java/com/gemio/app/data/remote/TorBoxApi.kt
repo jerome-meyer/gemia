@@ -154,8 +154,7 @@ class TorBoxApi(private val client: OkHttpClient) {
     }
 
     /**
-     * Envoie un fichier .torrent (notamment depuis un tracker privé C411 / Tr4ker)
-     * avec seed=2 pour respecter le ratio.
+     * Envoie un fichier .torrent binaire sur TorBox.
      */
     suspend fun createTorrentFromBytes(
         apiKey: String,

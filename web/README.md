@@ -16,17 +16,17 @@ Version **Web / PWA pour iPhone, iPad, macOS, Windows et Linux** de **Gemio**, a
 
 ## Fonctionnement & Architecture
 
-Sur iOS (Safari / Web App), les navigateurs imposent la politique CORS sur les requêtes directes vers TorBox, Torrentio ou les trackers privés. **Gemio Web** inclut donc un micro-proxy HTTPS local (`/api/proxy`) qui :
+Sur iOS (Safari / Web App), les navigateurs imposent la politique CORS sur les requêtes directes vers TorBox, AllDebrid ou Torrentio. **Gemio Web** inclut donc un micro-proxy HTTPS local (`/api/proxy`) qui :
 
 1. Relaie uniquement les requêtes HTTPS publiques (protection anti-SSRF bloquant `localhost`, `127.0.0.1` et les réseaux privés LAN).
 2. Ne journalise **jamais** et ne stocke **aucune** clé API sur le serveur : toutes vos clés restent exclusivement dans le `localStorage` de votre iPhone / navigateur.
-3. Conserve strictement l'architecture souveraine **Option B** : Torrentio et vos addons Stremio sont interrogés **sans clé TorBox**, puis le cache (`checkcached`), l'ajout (`createtorrent`) et le lien de lecture (`requestdl`) sont résolus en direct via `api.torbox.app`.
+3. Conserve strictement l'architecture souveraine **Option B** : Torrentio et vos addons Stremio sont interrogés **sans clé débrideur**, puis le cache, l'ajout et le lien de lecture sont résolus en direct via `api.torbox.app` et/ou `api.alldebrid.com`.
 
 ```mermaid
 flowchart LR
     PWA["Gemio Web / PWA iOS<br/>React 19 · iOS 26 Liquid Glass<br/>Clés stockées en localStorage"]
     PROXY["Serveur Node (server.mjs)<br/>Statique dist/ + /api/proxy (HTTPS anti-SSRF)"]
-    API["TMDB · Torrentio · Addons Stremio<br/>C411 & Tr4ker (Torznab) · TorBox v1 · Trakt"]
+    API["TMDB · Torrentio · Addons Stremio<br/>TorBox v1 · AllDebrid v4 · Trakt"]
     PLAY["Lecteur choisi<br/>Lecteur par défaut (Safari/AirPlay/PiP)<br/>ou VLC · Outplayer · Infuse"]
 
     PWA --> PROXY
@@ -38,9 +38,9 @@ flowchart LR
 
 - **Catalogue & 10 bandes découverte façon Netflix (TMDB)** : *Populaires cette semaine*, *Nouveautés*, *Films populaires*, *Séries du moment*, *Animés incontournables*, *Les 10/10 & Chefs-d'œuvre*, *Grands classiques*, *Action & Science-Fiction*, *Thrillers & Mystère*, *Comédies*.
 - **Affichage clair Audio / Sous-titres séparés** avec uniquement les drapeaux (`🇫🇷`, `🇬🇧`, `🇨🇦`, `🇯🇵`), sans surcharge d'emojis.
-- **Plafond intelligent des sources** : **10 résultats max** si vous filtrez sur 1 seul fournisseur (`Torrentio`, `C411` ou `Tr4ker`), **15 résultats max** pour 0 (toutes sources), 2 ou 3 fournisseurs sélectionnés.
-- **Protection anti-ratio trackers privés (`c411.org` & `tr4ker.net`)** : mode fallback uniquement par défaut, confirmation obligatoire avant tout torrent privé non caché (envoi sur TorBox avec `seed=2`), sonde silencieuse de ratio, et **bouton Télécharger strictement réservé aux sources Torrentio**.
-- **Bibliothèque complète** : *Ma Liste*, *Historique* (reprise automatique) et *Cloud TorBox* (lecture et suppression directe).
+- **Plafond intelligent des sources** : **10 résultats max** si vous filtrez sur 1 seul fournisseur (`Torrentio` ou `Addons Stremio`), **15 résultats max** pour toutes sources confondues.
+- **Double support Débrideur (`TorBox` & `AllDebrid`)** : utilisez l'un, l'autre ou les deux simultanément avec sélection du débrideur prioritaire et bascule automatique.
+- **Bibliothèque complète** : *Ma Liste*, *Historique* (reprise automatique) et *Cloud TorBox / AllDebrid* (lecture et suppression directe).
 
 ---
 
@@ -112,10 +112,9 @@ Toutes les clés saisies sont **masquées par des points (`•••••••
 
 | Paramètre | Obligatoire ? | Où l'obtenir | Rôle |
 | :--- | :---: | :--- | :--- |
-| **Clé API TorBox** | **Oui** | [torbox.app/settings](https://torbox.app/settings) | Vérification du cache, débridage direct, Cloud TorBox et liens de streaming HTTPS. |
+| **Clé API TorBox** | **TorBox ou AllDebrid** | [torbox.app/settings](https://torbox.app/settings) | Vérification du cache, débridage direct, Cloud TorBox et liens de streaming HTTPS. |
+| **Clé API AllDebrid** | **TorBox ou AllDebrid** | [alldebrid.fr/apikeys](https://alldebrid.fr/apikeys/) | Débridage direct des magnets, Cloud AllDebrid et liens de streaming HTTPS. |
 | **Clé API TMDB** | **Oui** | [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api) | Catalogue, tendances, recherche, affiches, épisodes et identifiants IMDb (clé v3 ou Read Access Token v4). |
-| **Clé API C411** | Optionnel | [c411.org/user/integrations](https://c411.org/user/integrations) | Tracker privé français via Torznab (`https://c411.org/api`) avec protection anti-ratio. |
-| **Clé API Tr4ker** | Optionnel | [tr4ker.net](https://tr4ker.net) | Second tracker privé via Torznab (`https://tr4ker.net/api/torznab`) avec protection anti-ratio. |
 | **Trakt Client ID & Secret** | Optionnel | [trakt.tv/oauth/applications](https://trakt.tv/oauth/applications) | Scrobble automatique de vos lectures dans le lecteur natif (appairage par code sur `trakt.tv/activate`). |
 | **Addons Stremio** | Préconfiguré | URL `https://.../manifest.json` | **Torrentio** est pré-installé sans clé ; ajoutez d'autres addons Stremio compatibles en un clic. |
 
@@ -123,8 +122,7 @@ Toutes les clés saisies sont **masquées par des points (`•••••••
 
 ## Détail des autres réglages
 
-- **Mode anti-ratio : fallback uniquement** : n'interroge C411 et Tr4ker automatiquement que si Torrentio ne propose aucune source française déjà en cache sur TorBox (un bouton manuel reste disponible sur chaque fiche).
-- **Confirmer avant un torrent privé non caché (`seed=2`)** : ouvre une feuille de confirmation iOS 26 avant d'ajouter un `.torrent` privé non caché sur TorBox.
+- **Débrideur prioritaire (`TorBox` / `AllDebrid`)** : choisissez votre débrideur favori lorsque les deux clés sont renseignées.
 - **Adapter la recommandation à la connexion** : met en avant la source la plus fluide selon votre débit estimé.
 - **Exiger sous-titres FR ou EN en VO** : masque par défaut les pistes VO sans sous-titres compréhensibles.
 - **Résolution minimale (`480p / 720p / 1080p`)** : filtre automatiquement les fichiers trop compressés.

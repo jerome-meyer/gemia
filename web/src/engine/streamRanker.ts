@@ -8,12 +8,15 @@ import type {
 } from '../types/models.ts';
 
 export function detectNetworkProfile(): NetworkProfile {
-  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { connection?: { downlink?: number; effectiveType?: string } }) : undefined;
+  const nav =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { connection?: { downlink?: number; effectiveType?: string } })
+      : undefined;
   const downlink = nav?.connection?.downlink;
   const eff = nav?.connection?.effectiveType;
   const estimatedMbps =
     typeof downlink === 'number' && downlink > 0
-      ? Math.max(2, downlink * 4) // Chrome caps downlink at 10 Mbps
+      ? Math.max(2, downlink * 4)
       : eff === '3g'
         ? 6
         : 55;
@@ -34,9 +37,8 @@ export function maxResultsForProviders(selected: ProviderFilter[]): number {
 }
 
 function matchesProviderFilter(filter: ProviderFilter, provider: SourceProvider): boolean {
-  if (filter === 'TORRENTIO') return provider === 'TORRENTIO' || provider === 'STREMIO_ADDON';
-  if (filter === 'C411') return provider === 'C411_PRIVATE';
-  return provider === 'TR4KER_PRIVATE';
+  if (filter === 'TORRENTIO') return provider === 'TORRENTIO';
+  return provider === 'STREMIO_ADDON';
 }
 
 function estimateBitrate(res: number): number {
@@ -47,12 +49,15 @@ function estimateBitrate(res: number): number {
   return 3.0;
 }
 
+function isSourceCached(source: StreamSource): boolean {
+  return Boolean(source.isCachedOnTorBox || source.isCachedOnAllDebrid);
+}
+
 function matchesMinimumLanguage(source: StreamSource): boolean {
   return (
     source.audio.isFrenchAudio ||
     source.subtitles.hasFrench ||
-    source.subtitles.hasEnglish ||
-    (source.isPrivateTracker && source.audio.variant === 'UNKNOWN')
+    source.subtitles.hasEnglish
   );
 }
 
@@ -78,8 +83,9 @@ export function rankAndFilterStreams(
   const deduped: StreamSource[] = [];
   for (const group of byHash.values()) {
     group.sort((a, b) => {
-      if (a.isPrivateTracker !== b.isPrivateTracker) return a.isPrivateTracker ? 1 : -1;
-      if (a.isCachedOnTorBox !== b.isCachedOnTorBox) return a.isCachedOnTorBox ? -1 : 1;
+      const aCached = isSourceCached(a);
+      const bCached = isSourceCached(b);
+      if (aCached !== bCached) return aCached ? -1 : 1;
       if (a.audio.priority !== b.audio.priority) return b.audio.priority - a.audio.priority;
       return (b.subtitles.isKnown ? 1 : 0) - (a.subtitles.isKnown ? 1 : 0);
     });
@@ -92,9 +98,8 @@ export function rankAndFilterStreams(
       src.sizeBytes > 0 ? (src.sizeBytes * 8) / durationSec / 1_000_000 : estimateBitrate(src.resolution);
     const fitsNetwork = bitrate <= networkProfile.recommendedMaxBitrateMbps;
 
-    let score = 0;
-    score += !src.isPrivateTracker ? 250 : src.isCachedOnTorBox ? 210 : 50;
-    if (src.isCachedOnTorBox) score += 300;
+    let score = 250;
+    if (isSourceCached(src)) score += 300;
 
     if (src.audio.variant === 'VFF') score += 260;
     else if (src.audio.variant === 'VF_MULTI') score += 240;
@@ -138,7 +143,7 @@ export function rankAndFilterStreams(
       case 'SHOW_EVERYTHING':
         return true;
       case 'CACHED_ONLY':
-        return src.isCachedOnTorBox && meetsMinRes;
+        return isSourceCached(src) && meetsMinRes;
       case 'FRENCH_AUDIO_ONLY':
         return src.audio.isFrenchAudio && meetsMinRes;
       case 'VOSTFR_ONLY':
@@ -158,8 +163,7 @@ export function rankAndFilterStreams(
     top.find(
       (s) =>
         (s.estimatedBitrateMbps ?? 10) <= networkProfile.recommendedMaxBitrateMbps &&
-        s.resolution <= networkProfile.recommendedMaxRes &&
-        (!s.isPrivateTracker || s.isCachedOnTorBox),
+        s.resolution <= networkProfile.recommendedMaxRes,
     )?.id ?? top[0].id;
 
   return top.map((s) => ({

@@ -5,6 +5,7 @@ import com.gemio.app.core.database.StremioAddonDao
 import com.gemio.app.core.database.StremioAddonEntity
 import com.gemio.app.core.security.SecureVault
 import com.gemio.app.domain.model.AppSettings
+import com.gemio.app.domain.model.DebridProvider
 import com.gemio.app.domain.model.PlayerMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,24 +22,21 @@ class SettingsRepository(
     repoScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     /**
-     * Partagé via shareIn(replay = 1) afin de ne pas relancer les 8 déchiffrements AES-GCM
+     * Partagé via shareIn(replay = 1) afin de ne pas relancer les déchiffrements AES-GCM
      * à chaque changement d'écran ou recomposition.
      */
     val settingsFlow: Flow<AppSettings> = vault.preferencesFlow.map { prefs ->
         val modeName = prefs[SecureVault.KEY_PLAYER_MODE] ?: PlayerMode.INTERNAL_MEDIA3.name
         val playerMode = PlayerMode.entries.firstOrNull { it.name == modeName } ?: PlayerMode.INTERNAL_MEDIA3
 
+        val debridName = prefs[SecureVault.KEY_PREFERRED_DEBRID] ?: DebridProvider.TORBOX.name
+        val preferredDebrid = DebridProvider.entries.firstOrNull { it.name == debridName } ?: DebridProvider.TORBOX
+
         AppSettings(
             torBoxApiKey = vault.decrypt(prefs[SecureVault.KEY_TORBOX_API]),
+            allDebridApiKey = vault.decrypt(prefs[SecureVault.KEY_ALLDEBRID_API]),
+            preferredDebrid = preferredDebrid,
             tmdbApiKey = vault.decrypt(prefs[SecureVault.KEY_TMDB_API]),
-            c411ApiKey = vault.decrypt(prefs[SecureVault.KEY_C411_API]),
-            c411BaseUrl = prefs[SecureVault.KEY_C411_URL] ?: "https://c411.org/api",
-            c411Enabled = prefs[SecureVault.KEY_C411_ENABLED] ?: false,
-            tr4kerApiKey = vault.decrypt(prefs[SecureVault.KEY_TR4KER_API]),
-            tr4kerBaseUrl = prefs[SecureVault.KEY_TR4KER_URL] ?: "https://tr4ker.net/api/torznab",
-            tr4kerEnabled = prefs[SecureVault.KEY_TR4KER_ENABLED] ?: false,
-            privateTrackersFallbackOnly = prefs[SecureVault.KEY_PRIVATE_FALLBACK_ONLY] ?: true,
-            confirmBeforePrivateUncached = prefs[SecureVault.KEY_PRIVATE_CONFIRM_UNCACHED] ?: true,
             traktClientId = vault.decrypt(prefs[SecureVault.KEY_TRAKT_CLIENT_ID]),
             traktClientSecret = vault.decrypt(prefs[SecureVault.KEY_TRAKT_CLIENT_SECRET]),
             traktAccessToken = vault.decrypt(prefs[SecureVault.KEY_TRAKT_ACCESS_TOKEN]),
@@ -65,7 +63,7 @@ class SettingsRepository(
                 StremioAddonEntity(
                     baseUrl = GemioDatabase.DEFAULT_TORRENTIO_URL,
                     name = "Torrentio (Officiel — sans clé)",
-                    description = "Scraper principal interrogé en Option B souveraine (résolution directe via votre API TorBox).",
+                    description = "Scraper principal interrogé en Option B souveraine (résolution directe via TorBox ou AllDebrid).",
                     enabled = true,
                     isBuiltIn = true,
                     priorityOrder = 0
@@ -75,25 +73,11 @@ class SettingsRepository(
     }
 
     suspend fun saveTorBoxApiKey(key: String) = vault.putSecret(SecureVault.KEY_TORBOX_API, key)
+    suspend fun saveAllDebridApiKey(key: String) = vault.putSecret(SecureVault.KEY_ALLDEBRID_API, key)
+    suspend fun setPreferredDebrid(provider: DebridProvider) =
+        vault.putPlain(SecureVault.KEY_PREFERRED_DEBRID, provider.name)
+
     suspend fun saveTmdbApiKey(key: String) = vault.putSecret(SecureVault.KEY_TMDB_API, key)
-
-    suspend fun saveC411Config(apiKey: String, baseUrl: String, enabled: Boolean) {
-        vault.putSecret(SecureVault.KEY_C411_API, apiKey)
-        vault.putPlain(SecureVault.KEY_C411_URL, baseUrl.trim().ifBlank { "https://c411.org/api" })
-        vault.putPlain(SecureVault.KEY_C411_ENABLED, enabled)
-    }
-
-    suspend fun saveTr4kerConfig(apiKey: String, baseUrl: String, enabled: Boolean) {
-        vault.putSecret(SecureVault.KEY_TR4KER_API, apiKey)
-        vault.putPlain(SecureVault.KEY_TR4KER_URL, baseUrl.trim().ifBlank { "https://tr4ker.net/api/torznab" })
-        vault.putPlain(SecureVault.KEY_TR4KER_ENABLED, enabled)
-    }
-
-    suspend fun setPrivateFallbackOnly(fallbackOnly: Boolean) =
-        vault.putPlain(SecureVault.KEY_PRIVATE_FALLBACK_ONLY, fallbackOnly)
-
-    suspend fun setConfirmPrivateUncached(confirm: Boolean) =
-        vault.putPlain(SecureVault.KEY_PRIVATE_CONFIRM_UNCACHED, confirm)
 
     suspend fun saveTraktClientConfig(clientId: String, clientSecret: String) {
         vault.putSecret(SecureVault.KEY_TRAKT_CLIENT_ID, clientId)

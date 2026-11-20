@@ -2,13 +2,10 @@ package com.gemio.app.domain.model
 
 enum class SourceProvider(
     val displayName: String,
-    val isPrivateTracker: Boolean,
     val allowsOfflineDownload: Boolean
 ) {
-    TORRENTIO("Torrentio", isPrivateTracker = false, allowsOfflineDownload = true),
-    STREMIO_ADDON("Addon Stremio", isPrivateTracker = false, allowsOfflineDownload = false),
-    C411_PRIVATE("C411 (Privé)", isPrivateTracker = true, allowsOfflineDownload = false),
-    TR4KER_PRIVATE("Tr4ker (Privé)", isPrivateTracker = true, allowsOfflineDownload = false)
+    TORRENTIO("Torrentio", allowsOfflineDownload = true),
+    STREMIO_ADDON("Addon Stremio", allowsOfflineDownload = true)
 }
 
 enum class AudioVariant(val priority: Int, val label: String) {
@@ -78,10 +75,14 @@ data class StreamSource(
     val audio: AudioTrackInfo,
     val subtitles: SubtitleTrackInfo,
     val isCachedOnTorBox: Boolean = false,
+    val isCachedOnAllDebrid: Boolean = false,
     val isRecommendedForNetwork: Boolean = false,
     val estimatedBitrateMbps: Double? = null,
     val score: Int = 0
 ) {
+    val isCached: Boolean
+        get() = isCachedOnTorBox || isCachedOnAllDebrid
+
     val resolutionLabel: String
         get() = when {
             resolution >= 2160 -> "4K"
@@ -98,28 +99,20 @@ data class StreamSource(
             else -> "%d Mo".format((sizeBytes / 1_048_576L).coerceAtLeast(1L))
         }
 
-    /**
-     * Téléchargement hors-ligne STRICTEMENT réservé aux sources Torrentio (TorBox public),
-     * jamais sur les trackers privés à ratio.
-     */
     val canDownloadOffline: Boolean
-        get() = provider == SourceProvider.TORRENTIO && !provider.isPrivateTracker
+        get() = provider.allowsOfflineDownload
 
     val matchesMinimumLanguageRule: Boolean
-        get() = audio.isFrenchAudio || subtitles.hasFrench || subtitles.hasEnglish ||
-            // Les trackers privés FR (C411 / Tr4ker) n'indiquent pas toujours "FRENCH" dans le nom
-            (provider.isPrivateTracker && audio.variant == AudioVariant.UNKNOWN)
+        get() = audio.isFrenchAudio || subtitles.hasFrench || subtitles.hasEnglish
 }
 
 enum class ProviderFilter(val label: String) {
     TORRENTIO("Torrentio"),
-    C411("C411"),
-    TR4KER("Tr4ker");
+    STREMIO_ADDON("Addons Stremio");
 
     fun matches(provider: SourceProvider): Boolean = when (this) {
-        TORRENTIO -> provider == SourceProvider.TORRENTIO || provider == SourceProvider.STREMIO_ADDON
-        C411 -> provider == SourceProvider.C411_PRIVATE
-        TR4KER -> provider == SourceProvider.TR4KER_PRIVATE
+        TORRENTIO -> provider == SourceProvider.TORRENTIO
+        STREMIO_ADDON -> provider == SourceProvider.STREMIO_ADDON
     }
 }
 
@@ -127,6 +120,6 @@ enum class StreamFilterMode(val label: String) {
     ALL_ELIGIBLE("Recommandés"),
     FRENCH_AUDIO_ONLY("VF / VFF / MULTI"),
     VOSTFR_ONLY("VOSTFR"),
-    CACHED_ONLY("En cache TorBox"),
+    CACHED_ONLY("En cache"),
     SHOW_EVERYTHING("Tout afficher")
 }

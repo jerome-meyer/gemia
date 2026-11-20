@@ -37,21 +37,15 @@ class SecureVault(private val context: Context) {
 
         // Encrypted secret keys
         val KEY_TORBOX_API = stringPreferencesKey("enc_torbox_api")
+        val KEY_ALLDEBRID_API = stringPreferencesKey("enc_alldebrid_api")
         val KEY_TMDB_API = stringPreferencesKey("enc_tmdb_api")
-        val KEY_C411_API = stringPreferencesKey("enc_c411_api")
-        val KEY_TR4KER_API = stringPreferencesKey("enc_tr4ker_api")
         val KEY_TRAKT_CLIENT_ID = stringPreferencesKey("enc_trakt_client_id")
         val KEY_TRAKT_CLIENT_SECRET = stringPreferencesKey("enc_trakt_client_secret")
         val KEY_TRAKT_ACCESS_TOKEN = stringPreferencesKey("enc_trakt_access_token")
         val KEY_TRAKT_REFRESH_TOKEN = stringPreferencesKey("enc_trakt_refresh_token")
 
         // Plain non-sensitive preferences
-        val KEY_C411_URL = stringPreferencesKey("c411_url")
-        val KEY_TR4KER_URL = stringPreferencesKey("tr4ker_url")
-        val KEY_C411_ENABLED = booleanPreferencesKey("c411_enabled")
-        val KEY_TR4KER_ENABLED = booleanPreferencesKey("tr4ker_enabled")
-        val KEY_PRIVATE_FALLBACK_ONLY = booleanPreferencesKey("private_fallback_only")
-        val KEY_PRIVATE_CONFIRM_UNCACHED = booleanPreferencesKey("private_confirm_uncached")
+        val KEY_PREFERRED_DEBRID = stringPreferencesKey("preferred_debrid")
         val KEY_TRAKT_EXPIRES_AT = longPreferencesKey("trakt_expires_at")
         val KEY_TRAKT_USERNAME = stringPreferencesKey("trakt_username")
         val KEY_PLAYER_MODE = stringPreferencesKey("player_mode")

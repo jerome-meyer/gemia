@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Cloud, Loader2, Play, RefreshCw, Trash2 } from 'lucide-react';
 import {
+  deleteAllDebridMagnet,
+  getMyAllDebridMagnets,
+  resolveStreamUrlForAllDebridMagnet,
+} from '../api/alldebrid.ts';
+import {
   deleteTorBoxTorrent,
   getMyTorBoxTorrents,
   resolveStreamUrlForTorBoxTorrent,
@@ -42,21 +47,40 @@ export function LibraryScreen({
   const [busyId, setBusyId] = useState<number | null>(null);
 
   const loadCloud = useCallback(async () => {
-    if (!settings.torBoxApiKey.trim()) {
+    const tbKey = settings.torBoxApiKey.trim();
+    const adKey = settings.allDebridApiKey.trim();
+    if (!tbKey && !adKey) {
       setTorrents([]);
       return;
     }
     setLoadingCloud(true);
     setCloudError(null);
-    try {
-      const list = await getMyTorBoxTorrents(settings.torBoxApiKey);
-      setTorrents(list);
-    } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Erreur Cloud TorBox');
-    } finally {
-      setLoadingCloud(false);
+    const combined: TorBoxTorrent[] = [];
+    const errors: string[] = [];
+
+    if (tbKey) {
+      try {
+        const tbList = await getMyTorBoxTorrents(tbKey);
+        combined.push(...tbList.map((t) => ({ ...t, debridProvider: 'TORBOX' as const })));
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : 'Erreur Cloud TorBox');
+      }
     }
-  }, [settings.torBoxApiKey]);
+    if (adKey) {
+      try {
+        const adList = await getMyAllDebridMagnets(adKey);
+        combined.push(...adList.map((t) => ({ ...t, debridProvider: 'ALLDEBRID' as const })));
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : 'Erreur Cloud AllDebrid');
+      }
+    }
+
+    setTorrents(combined);
+    if (combined.length === 0 && errors.length > 0) {
+      setCloudError(errors.join(' · '));
+    }
+    setLoadingCloud(false);
+  }, [settings.allDebridApiKey, settings.torBoxApiKey]);
 
   useEffect(() => {
     if (tab === 'cloud') {
@@ -68,22 +92,26 @@ export function LibraryScreen({
     setBusyId(t.id);
     setCloudError(null);
     try {
-      const resolved = await resolveStreamUrlForTorBoxTorrent(settings.torBoxApiKey, t.id);
+      const isAllDebrid = t.debridProvider === 'ALLDEBRID';
+      const resolved = isAllDebrid
+        ? await resolveStreamUrlForAllDebridMagnet(settings.allDebridApiKey, t.id)
+        : await resolveStreamUrlForTorBoxTorrent(settings.torBoxApiKey, t.id);
+      const badgeLabel = isAllDebrid ? 'Cloud AllDebrid' : 'Cloud TorBox';
       const playback: ResolvedPlayback = {
         streamUrl: resolved.streamUrl,
         title: t.name,
-        subtitle: `Cloud TorBox · ${formatBytes(t.sizeBytes)}`,
+        subtitle: `${badgeLabel} · ${formatBytes(t.sizeBytes)}`,
         torrentId: resolved.torrentId,
         fileId: resolved.fileId,
         infoHash: t.hash,
         isFromCache: t.cached,
+        debridProvider: t.debridProvider ?? 'TORBOX',
         source: {
-          id: `cloud:${t.id}`,
+          id: `cloud:${t.debridProvider ?? 'TORBOX'}:${t.id}`,
           rawTitle: t.name,
           fileName: t.name,
           provider: 'TORRENTIO',
-          providerBadge: 'Cloud TorBox',
-          isPrivateTracker: false,
+          providerBadge: badgeLabel,
           canDownloadOffline: true,
           infoHash: t.hash,
           magnetUrl: null,
@@ -113,7 +141,8 @@ export function LibraryScreen({
             hasEnglish: false,
             isKnown: false,
           },
-          isCachedOnTorBox: true,
+          isCachedOnTorBox: !isAllDebrid,
+          isCachedOnAllDebrid: isAllDebrid,
           isRecommendedForNetwork: false,
           estimatedBitrateMbps: null,
           score: 0,
@@ -134,11 +163,17 @@ export function LibraryScreen({
     }
   };
 
-  const handleDeleteTorrent = async (torrentId: number) => {
-    setBusyId(torrentId);
+  const handleDeleteTorrent = async (t: TorBoxTorrent) => {
+    setBusyId(t.id);
     try {
-      await deleteTorBoxTorrent(settings.torBoxApiKey, torrentId);
-      setTorrents((prev) => prev.filter((t) => t.id !== torrentId));
+      if (t.debridProvider === 'ALLDEBRID') {
+        await deleteAllDebridMagnet(settings.allDebridApiKey, t.id);
+      } else {
+        await deleteTorBoxTorrent(settings.torBoxApiKey, t.id);
+      }
+      setTorrents((prev) =>
+        prev.filter((item) => !(item.id === t.id && item.debridProvider === t.debridProvider)),
+      );
     } catch (err) {
       setCloudError(err instanceof Error ? err.message : 'Suppression impossible');
     } finally {
@@ -168,7 +203,7 @@ export function LibraryScreen({
             [
               ['favorites', 'Ma Liste'],
               ['history', 'Historique'],
-              ['cloud', 'Cloud TorBox'],
+              ['cloud', 'Cloud Débrideur'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -243,9 +278,9 @@ export function LibraryScreen({
 
         {tab === 'cloud' && (
           <div className="space-y-3 max-w-3xl">
-            {!settings.torBoxApiKey.trim() && (
+            {!settings.torBoxApiKey.trim() && !settings.allDebridApiKey.trim() && (
               <div className="ios26-surface-card rounded-3xl p-6 text-[0.88rem] text-white/70">
-                Ajoutez votre clé API TorBox dans <strong>Réglages</strong> pour gérer votre cloud.
+                Ajoutez votre clé API TorBox ou AllDebrid dans <strong>Réglages</strong> pour gérer votre cloud.
               </div>
             )}
 
@@ -258,17 +293,20 @@ export function LibraryScreen({
             {loadingCloud ? (
               <div className="flex items-center justify-center py-12 text-white/60">
                 <Loader2 className="h-5 w-5 animate-spin mr-2" />
-                Chargement du Cloud TorBox...
+                Chargement du Cloud TorBox / AllDebrid...
               </div>
             ) : (
               torrents.map((t) => (
                 <div
-                  key={t.id}
+                  key={`${t.debridProvider ?? 'TORBOX'}:${t.id}`}
                   className="ios26-surface-card rounded-[22px] p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <Cloud className="h-4 w-4 shrink-0 text-[#64d2ff]" />
+                      <span className="rounded-full bg-white/10 px-2 py-0.5 text-[0.68rem] font-semibold text-white/80">
+                        {t.debridProvider === 'ALLDEBRID' ? 'AllDebrid' : 'TorBox'}
+                      </span>
                       <div className="truncate text-[0.9rem] font-bold text-white">{t.name}</div>
                     </div>
                     <div className="mt-1 text-[0.76rem] text-white/55">
@@ -290,8 +328,8 @@ export function LibraryScreen({
                     <button
                       type="button"
                       disabled={busyId === t.id}
-                      onClick={() => void handleDeleteTorrent(t.id)}
-                      aria-label="Supprimer de TorBox"
+                      onClick={() => void handleDeleteTorrent(t)}
+                      aria-label="Supprimer du cloud"
                       className="fluid-press flex h-9 w-9 items-center justify-center rounded-full bg-[#ff453a]/18 text-[#ff6961]"
                     >
                       <Trash2 className="h-4 w-4" />

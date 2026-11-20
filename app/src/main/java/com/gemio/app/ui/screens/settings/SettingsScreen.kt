@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gemio.app.AppContainer
 import com.gemio.app.data.player.ExternalPlayerHelper
 import com.gemio.app.domain.model.AppSettings
+import com.gemio.app.domain.model.DebridProvider
 import com.gemio.app.domain.model.ExternalPlayerInfo
 import com.gemio.app.domain.model.PlayerMode
 import com.gemio.app.domain.model.TraktDeviceCode
@@ -72,8 +73,7 @@ import kotlinx.coroutines.withContext
  * Écran Réglages conçu selon Apple HIG (Settings › Inset Grouped Lists) :
  * - Surfaces groupées propres (#141418) avec en-têtes discrets en petites capitales
  * - Séparateurs hairline 0.5dp et hiérarchie monochrome sobre
- * - 100 % des fonctionnalités conservées : TorBox, TMDB, Trakt Device Auth, Addons Stremio,
- *   c411.org, tr4ker.net, ratio optionnel, boutons directs vers chaque site, lecteur & qualité.
+ * - Services : TorBox, AllDebrid, TMDB, Trakt Device Auth, Addons Stremio, lecteur & qualité.
  */
 @Composable
 fun SettingsScreen(
@@ -87,13 +87,8 @@ fun SettingsScreen(
     val addons by container.settingsRepository.addonsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var torBoxKey by remember { mutableStateOf("") }
+    var allDebridKey by remember { mutableStateOf("") }
     var tmdbKey by remember { mutableStateOf("") }
-    var c411Key by remember { mutableStateOf("") }
-    var c411Url by remember { mutableStateOf("https://c411.org/api") }
-    var c411Enabled by remember { mutableStateOf(false) }
-    var tr4kerKey by remember { mutableStateOf("") }
-    var tr4kerUrl by remember { mutableStateOf("https://tr4ker.net/api/torznab") }
-    var tr4kerEnabled by remember { mutableStateOf(false) }
     var traktClientId by remember { mutableStateOf("") }
     var traktClientSecret by remember { mutableStateOf("") }
     var newAddonUrl by remember { mutableStateOf("") }
@@ -102,11 +97,8 @@ fun SettingsScreen(
     var showSecrets by remember { mutableStateOf(false) }
 
     var torBoxStatus by remember { mutableStateOf<String?>(null) }
+    var allDebridStatus by remember { mutableStateOf<String?>(null) }
     var tmdbStatus by remember { mutableStateOf<String?>(null) }
-    var c411Status by remember { mutableStateOf<String?>(null) }
-    var tr4kerStatus by remember { mutableStateOf<String?>(null) }
-    var c411RatioLabel by remember { mutableStateOf<String?>(null) }
-    var tr4kerRatioLabel by remember { mutableStateOf<String?>(null) }
     var addonStatus by remember { mutableStateOf<String?>(null) }
     var traktDeviceCode by remember { mutableStateOf<TraktDeviceCode?>(null) }
     var traktStatus by remember { mutableStateOf<String?>(null) }
@@ -123,33 +115,11 @@ fun SettingsScreen(
         val loaded = settingsOrNull ?: return@LaunchedEffect
         if (!initialized) {
             torBoxKey = loaded.torBoxApiKey
+            allDebridKey = loaded.allDebridApiKey
             tmdbKey = loaded.tmdbApiKey
-            c411Key = loaded.c411ApiKey
-            c411Url = loaded.c411BaseUrl
-            c411Enabled = loaded.c411Enabled
-            tr4kerKey = loaded.tr4kerApiKey
-            tr4kerUrl = loaded.tr4kerBaseUrl
-            tr4kerEnabled = loaded.tr4kerEnabled
             traktClientId = loaded.traktClientId
             traktClientSecret = loaded.traktClientSecret
             initialized = true
-
-            if (loaded.c411ApiKey.isNotBlank()) {
-                launch {
-                    c411RatioLabel = container.torznabClient
-                        .fetchOptionalRatio(loaded.c411BaseUrl, loaded.c411ApiKey)
-                        ?.formatSummary()
-                        ?.takeIf { it.isNotBlank() }
-                }
-            }
-            if (loaded.tr4kerApiKey.isNotBlank()) {
-                launch {
-                    tr4kerRatioLabel = container.torznabClient
-                        .fetchOptionalRatio(loaded.tr4kerBaseUrl, loaded.tr4kerApiKey)
-                        ?.formatSummary()
-                        ?.takeIf { it.isNotBlank() }
-                }
-            }
         }
     }
 
@@ -207,12 +177,33 @@ fun SettingsScreen(
                 }
             }
 
-            // 1. TorBox
-            item(key = "section_torbox") {
+            // 1. Débrideurs : TorBox & AllDebrid
+            item(key = "section_debrid") {
                 Column {
-                    SettingsSectionOverline("TorBox · Option B souveraine")
+                    SettingsSectionOverline("Débrideurs · TorBox & AllDebrid (Option B souveraine)")
                     ContentSurfaceCard(shape = RoundedCornerShape(18.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Débrideur prioritaire", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(
+                                "Vous pouvez configurer TorBox, AllDebrid ou les deux simultanément. Si les deux sont actifs, Gemia privilégie le flux déjà en cache puis votre débrideur favori.",
+                                color = GemioColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DebridProvider.entries.forEach { provider ->
+                                    LiquidGlassChip(
+                                        label = provider.displayName,
+                                        selected = settings.preferredDebrid == provider,
+                                        onClick = {
+                                            scope.launch { container.settingsRepository.setPreferredDebrid(provider) }
+                                        }
+                                    )
+                                }
+                            }
+
+                            InsetDivider()
+
+                            // TorBox
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -260,6 +251,63 @@ fun SettingsScreen(
                                 Text("Sauvegarder & Tester TorBox", color = Color.Black, fontWeight = FontWeight.SemiBold)
                             }
                             torBoxStatus?.let {
+                                Text(
+                                    it,
+                                    color = if (it.startsWith("✓")) GemioColors.EmeraldCache else GemioColors.AmberWarn,
+                                    fontSize = 13.sp
+                                )
+                            }
+
+                            InsetDivider()
+
+                            // AllDebrid
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Clé API AllDebrid", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
+                                if (settings.isAllDebridConfigured) LiquidGlassBadge("Sauvegardée", GemioColors.EmeraldCache)
+                            }
+                            Text(
+                                "Communique uniquement avec api.alldebrid.com (jamais transmise à Torrentio).",
+                                color = GemioColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                            LiquidGlassTextField(
+                                value = allDebridKey,
+                                onValueChange = { allDebridKey = it },
+                                label = "Clé API AllDebrid",
+                                placeholder = "Collez votre clé API AllDebrid",
+                                visualTransformation = secretTransform,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OpenSiteButton(
+                                label = "Ouvrir alldebrid.fr/apikeys (clé API)",
+                                url = "https://alldebrid.fr/apikeys/",
+                                context = context
+                            )
+                            LiquidGlassButton(
+                                onClick = {
+                                    scope.launch {
+                                        container.settingsRepository.saveAllDebridApiKey(allDebridKey)
+                                        allDebridStatus = "Vérification en cours…"
+                                        container.allDebridApi.getUserInfo(allDebridKey)
+                                            .onSuccess { user ->
+                                                allDebridStatus = "✓ Connecté : ${user.username} (${user.planName})"
+                                            }
+                                            .onFailure { err ->
+                                                allDebridStatus = "Erreur : ${err.message}"
+                                            }
+                                    }
+                                },
+                                primary = true,
+                                accentColor = Color.White,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Sauvegarder & Tester AllDebrid", color = Color.Black, fontWeight = FontWeight.SemiBold)
+                            }
+                            allDebridStatus?.let {
                                 Text(
                                     it,
                                     color = if (it.startsWith("✓")) GemioColors.EmeraldCache else GemioColors.AmberWarn,
@@ -458,7 +506,7 @@ fun SettingsScreen(
                     ContentSurfaceCard(shape = RoundedCornerShape(18.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                "Torrentio est actif par défaut sans clé TorBox. Ajoutez librement d'autres addons (Comet, MediaFusion, Jackettio…) via leur URL manifest.json.",
+                                "Torrentio est actif par défaut sans clé débrideur. Ajoutez librement d'autres addons (Comet, MediaFusion, Jackettio…) via leur URL manifest.json.",
                                 color = GemioColors.TextSecondary,
                                 fontSize = 13.sp
                             )
@@ -526,155 +574,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Trackers Privés (c411.org & tr4ker.net)
-            item(key = "section_private_trackers") {
-                Column {
-                    SettingsSectionOverline("Trackers privés · Protection ratio")
-                    ContentSurfaceCard(shape = RoundedCornerShape(18.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Text(
-                                "Torrentio reste toujours prioritaire. Le téléchargement hors-ligne est bloqué sur ces trackers et TorBox force le seed (seed=2) si le fichier n'est pas en cache.",
-                                color = GemioColors.TextSecondary,
-                                fontSize = 13.sp
-                            )
-
-                            SettingToggleRow(
-                                title = "Mode Fallback uniquement",
-                                subtitle = "Interroge C411 / Tr4ker si Torrentio n'a pas de VF en cache (ou sur clic manuel)",
-                                checked = settings.privateTrackersFallbackOnly,
-                                onCheckedChange = { v -> scope.launch { container.settingsRepository.setPrivateFallbackOnly(v) } }
-                            )
-                            InsetDivider()
-                            SettingToggleRow(
-                                title = "Confirmer avant un torrent privé non caché",
-                                subtitle = "Avertit avant tout impact potentiel sur votre ratio",
-                                checked = settings.confirmBeforePrivateUncached,
-                                onCheckedChange = { v -> scope.launch { container.settingsRepository.setConfirmPrivateUncached(v) } }
-                            )
-
-                            InsetDivider()
-
-                            // c411.org
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text("c411.org (Torznab)", fontWeight = FontWeight.SemiBold, color = Color.White, fontSize = 16.sp)
-                                c411RatioLabel?.let { LiquidGlassBadge(it, GemioColors.EmeraldCache) }
-                            }
-                            SettingToggleRow(
-                                title = "Activer c411.org",
-                                subtitle = "Endpoint : https://c411.org/api",
-                                checked = c411Enabled,
-                                onCheckedChange = { enabled ->
-                                    c411Enabled = enabled
-                                    scope.launch { container.settingsRepository.saveC411Config(c411Key, c411Url, enabled) }
-                                }
-                            )
-                            LiquidGlassTextField(
-                                value = c411Url,
-                                onValueChange = { c411Url = it },
-                                label = "URL Torznab c411.org",
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            LiquidGlassTextField(
-                                value = c411Key,
-                                onValueChange = { c411Key = it },
-                                label = "Clé API c411.org",
-                                visualTransformation = secretTransform,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OpenSiteButton(
-                                label = "Ouvrir c411.org (intégrations / clé API)",
-                                url = "https://c411.org/user/integrations",
-                                context = context
-                            )
-                            LiquidGlassButton(
-                                onClick = {
-                                    scope.launch {
-                                        val autoEnable = c411Enabled || c411Key.isNotBlank()
-                                        c411Enabled = autoEnable
-                                        container.settingsRepository.saveC411Config(c411Key, c411Url, autoEnable)
-                                        c411Status = "Test Torznab (?t=caps)…"
-                                        container.torznabClient.testConnection(c411Url, c411Key)
-                                            .onSuccess { c411Status = it }
-                                            .onFailure { c411Status = "Erreur : ${it.message}" }
-                                        c411RatioLabel = container.torznabClient
-                                            .fetchOptionalRatio(c411Url, c411Key)
-                                            ?.formatSummary()
-                                            ?.takeIf { it.isNotBlank() }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Sauvegarder & Tester c411.org", color = Color.White, fontWeight = FontWeight.SemiBold)
-                            }
-                            c411Status?.let { Text(it, color = GemioColors.TextSecondary, fontSize = 13.sp) }
-
-                            InsetDivider()
-
-                            // tr4ker.net
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text("tr4ker.net (Torznab)", fontWeight = FontWeight.SemiBold, color = Color.White, fontSize = 16.sp)
-                                tr4kerRatioLabel?.let { LiquidGlassBadge(it, GemioColors.EmeraldCache) }
-                            }
-                            SettingToggleRow(
-                                title = "Activer tr4ker.net",
-                                subtitle = "Endpoint : https://tr4ker.net/api/torznab",
-                                checked = tr4kerEnabled,
-                                onCheckedChange = { enabled ->
-                                    tr4kerEnabled = enabled
-                                    scope.launch { container.settingsRepository.saveTr4kerConfig(tr4kerKey, tr4kerUrl, enabled) }
-                                }
-                            )
-                            LiquidGlassTextField(
-                                value = tr4kerUrl,
-                                onValueChange = { tr4kerUrl = it },
-                                label = "URL Torznab tr4ker.net",
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            LiquidGlassTextField(
-                                value = tr4kerKey,
-                                onValueChange = { tr4kerKey = it },
-                                label = "Clé API tr4ker.net",
-                                visualTransformation = secretTransform,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OpenSiteButton(
-                                label = "Ouvrir tr4ker.net",
-                                url = "https://tr4ker.net",
-                                context = context
-                            )
-                            LiquidGlassButton(
-                                onClick = {
-                                    scope.launch {
-                                        val autoEnable = tr4kerEnabled || tr4kerKey.isNotBlank()
-                                        tr4kerEnabled = autoEnable
-                                        container.settingsRepository.saveTr4kerConfig(tr4kerKey, tr4kerUrl, autoEnable)
-                                        tr4kerStatus = "Test Torznab (?t=caps)…"
-                                        container.torznabClient.testConnection(tr4kerUrl, tr4kerKey)
-                                            .onSuccess { tr4kerStatus = it }
-                                            .onFailure { tr4kerStatus = "Erreur : ${it.message}" }
-                                        tr4kerRatioLabel = container.torznabClient
-                                            .fetchOptionalRatio(tr4kerUrl, tr4kerKey)
-                                            ?.formatSummary()
-                                            ?.takeIf { it.isNotBlank() }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Sauvegarder & Tester tr4ker.net", color = Color.White, fontWeight = FontWeight.SemiBold)
-                            }
-                            tr4kerStatus?.let { Text(it, color = GemioColors.TextSecondary, fontSize = 13.sp) }
-                        }
-                    }
-                }
-            }
-
-            // 6. Lecteur vidéo & Qualité
+            // 5. Lecteur vidéo & Qualité
             item(key = "section_playback") {
                 Column {
                     SettingsSectionOverline("Lecteur vidéo, Langues & Qualité")

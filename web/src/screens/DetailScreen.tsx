@@ -6,7 +6,6 @@ import {
   ExternalLink,
   Loader2,
   RefreshCw,
-  Shield,
   Star,
 } from 'lucide-react';
 import {
@@ -15,7 +14,7 @@ import {
   type SourceSearchResult,
 } from '../api/orchestrator.ts';
 import { getMediaDetail, getSeasonEpisodes } from '../api/tmdb.ts';
-import { PrivateTrackerConfirmSheet, StreamSourceCard } from '../components/MediaCards.tsx';
+import { StreamSourceCard } from '../components/MediaCards.tsx';
 import { DEMO_DETAIL, DEMO_PLAYBACK, DEMO_SOURCES } from '../data/demoData.ts';
 import { launchIosExternalPlayer } from '../engine/iosPlayers.ts';
 import { maxResultsForProviders, rankAndFilterStreams } from '../engine/streamRanker.ts';
@@ -80,7 +79,6 @@ export function DetailScreen({
 
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [pendingPrivateConfirm, setPendingPrivateConfirm] = useState<StreamSource | null>(null);
   const [lastResolved, setLastResolved] = useState<ResolvedPlayback | null>(
     demoMode ? DEMO_PLAYBACK : null,
   );
@@ -137,7 +135,7 @@ export function DetailScreen({
 
   // Chargement des sources
   const fetchSources = useCallback(
-    async (includePrivateExplicitly = false) => {
+    async () => {
       if (!detail) return;
       if (demoMode) {
         setSourceResult({
@@ -149,13 +147,8 @@ export function DetailScreen({
             recommendedMaxRes: 2160,
             recommendedMaxBitrateMbps: 30,
           },
-          privateTrackersQueried: true,
-          privateTrackersAvailable: true,
-          usedAutomaticPrivateFallback: false,
-          torrentioCount: 1,
-          addonCount: 0,
-          c411Count: 1,
-          tr4kerCount: 1,
+          torrentioCount: 2,
+          addonCount: 1,
         });
         return;
       }
@@ -169,7 +162,6 @@ export function DetailScreen({
           addons,
           season: detail.item.mediaType === 'MOVIE' ? null : selectedSeason,
           episode: detail.item.mediaType === 'MOVIE' ? null : selectedEpisode,
-          includePrivateExplicitly,
           filterMode,
           selectedProviders,
         });
@@ -185,7 +177,7 @@ export function DetailScreen({
 
   useEffect(() => {
     if (detail) {
-      void fetchSources(false);
+      void fetchSources();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail, selectedSeason, selectedEpisode]);
@@ -254,21 +246,13 @@ export function DetailScreen({
         launchIosExternalPlayer(settings.playerChoice, playback.streamUrl, playback.title);
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Impossible de résoudre la source TorBox');
+      setErrorBanner(err instanceof Error ? err.message : 'Impossible de résoudre la source');
     } finally {
       setResolvingId(null);
     }
   };
 
   const handlePlayRequest = (source: StreamSource) => {
-    if (
-      source.isPrivateTracker &&
-      !source.isCachedOnTorBox &&
-      settings.confirmBeforePrivateUncached
-    ) {
-      setPendingPrivateConfirm(source);
-      return;
-    }
     void executePlay(source);
   };
 
@@ -464,15 +448,15 @@ export function DetailScreen({
               {sourceResult && (
                 <p className="mt-0.5 text-[0.76rem] text-white/55">
                   {displayedSources.length} affichées (max {activeCap}) · Torrentio :{' '}
-                  {sourceResult.torrentioCount} · C411 : {sourceResult.c411Count} · Tr4ker :{' '}
-                  {sourceResult.tr4kerCount}
+                  {sourceResult.torrentioCount}
+                  {sourceResult.addonCount > 0 ? ` · Addons : ${sourceResult.addonCount}` : ''}
                 </p>
               )}
             </div>
 
             <button
               type="button"
-              onClick={() => void fetchSources(sourceResult?.privateTrackersQueried ?? false)}
+              onClick={() => void fetchSources()}
               disabled={loadingSources}
               aria-label="Recharger les sources"
               className="fluid-press flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white"
@@ -481,7 +465,7 @@ export function DetailScreen({
             </button>
           </div>
 
-          {/* Filtre multi-sélection fournisseurs (1 source = max 10 ; 0/2/3 = max 15) */}
+          {/* Filtre multi-sélection fournisseurs */}
           <div className="no-scrollbar mt-3 flex gap-2 overflow-x-auto pb-1">
             <button
               type="button"
@@ -497,8 +481,7 @@ export function DetailScreen({
             {(
               [
                 ['TORRENTIO', 'Torrentio'],
-                ['C411', 'C411'],
-                ['TR4KER', 'Tr4ker'],
+                ['STREMIO_ADDON', 'Addons Stremio'],
               ] as const
             ).map(([id, label]) => {
               const active = selectedProviders.includes(id);
@@ -524,7 +507,7 @@ export function DetailScreen({
                 ['ALL_ELIGIBLE', 'Recommandés'],
                 ['FRENCH_AUDIO_ONLY', 'VF / VFF / MULTI'],
                 ['VOSTFR_ONLY', 'VOSTFR'],
-                ['CACHED_ONLY', 'En cache TorBox'],
+                ['CACHED_ONLY', 'En cache'],
                 ['SHOW_EVERYTHING', 'Tout afficher'],
               ] as const
             ).map(([mode, label]) => (
@@ -543,26 +526,12 @@ export function DetailScreen({
             ))}
           </div>
 
-          {/* Bouton manuel trackers privés en mode anti-ratio */}
-          {sourceResult &&
-            sourceResult.privateTrackersAvailable &&
-            !sourceResult.privateTrackersQueried && (
-              <button
-                type="button"
-                onClick={() => void fetchSources(true)}
-                className="fluid-press mt-3 inline-flex items-center gap-2 rounded-full bg-white/10 px-4 py-2 text-[0.78rem] font-semibold text-white/85 hover:bg-white/15"
-              >
-                <Shield className="h-3.5 w-3.5 text-[#ffd60a]" />
-                Rechercher aussi sur les trackers privés (C411 / Tr4ker)
-              </button>
-            )}
-
           {/* Liste des sources */}
           <div className="mt-4 space-y-3">
             {loadingDetail || loadingSources ? (
               <div className="flex items-center justify-center py-14 text-white/60">
                 <Loader2 className="h-5 w-5 animate-spin mr-2" />
-                Analyse des sources et du cache TorBox...
+                Analyse des sources et du cache TorBox / AllDebrid...
               </div>
             ) : displayedSources.length === 0 ? (
               <div className="ios26-surface-card rounded-3xl p-6 text-center text-[0.88rem] text-white/60">
@@ -585,16 +554,6 @@ export function DetailScreen({
           </div>
         </section>
       </div>
-
-      <PrivateTrackerConfirmSheet
-        source={pendingPrivateConfirm}
-        onCancel={() => setPendingPrivateConfirm(null)}
-        onConfirm={() => {
-          const target = pendingPrivateConfirm;
-          setPendingPrivateConfirm(null);
-          if (target) void executePlay(target);
-        }}
-      />
     </div>
   );
 }

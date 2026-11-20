@@ -9,15 +9,14 @@ import {
   KeyRound,
   Play,
   Plus,
-  Shield,
   SlidersHorizontal,
   Smartphone,
   Trash2,
 } from 'lucide-react';
+import { getAllDebridUser } from '../api/alldebrid.ts';
 import { fetchStremioManifest } from '../api/stremio.ts';
 import { testTmdbConnection } from '../api/tmdb.ts';
 import { getTorBoxUser } from '../api/torbox.ts';
-import { fetchOptionalTrackerRatio, testTorznabConnection } from '../api/torznab.ts';
 import {
   getTraktUsername,
   pollTraktDeviceToken,
@@ -26,7 +25,12 @@ import {
 } from '../api/trakt.ts';
 import { IOS_WEB_PLAYERS } from '../engine/iosPlayers.ts';
 import { formatBytes } from '../engine/streamParser.ts';
-import type { AppSettings, StremioAddonConfig, WebPlayerChoice } from '../types/models.ts';
+import type {
+  AppSettings,
+  DebridProvider,
+  StremioAddonConfig,
+  WebPlayerChoice,
+} from '../types/models.ts';
 
 interface SettingsScreenProps {
   settings: AppSettings;
@@ -41,7 +45,6 @@ interface SettingsScreenProps {
 const SECTION_LINKS = [
   { id: 'sec-keys', label: 'Clés API' },
   { id: 'sec-player', label: 'Lecteur' },
-  { id: 'sec-trackers', label: 'Trackers privés' },
   { id: 'sec-trakt', label: 'Trakt' },
   { id: 'sec-addons', label: 'Addons' },
   { id: 'sec-quality', label: 'Qualité' },
@@ -58,21 +61,15 @@ export function SettingsScreen({
 }: SettingsScreenProps) {
   const [statusMap, setStatusMap] = useState<Record<string, string>>({});
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
-  const [c411Ratio, setC411Ratio] = useState<string | null>(null);
-  const [tr4kerRatio, setTr4kerRatio] = useState<string | null>(null);
   const [newAddonUrl, setNewAddonUrl] = useState('');
   const [traktCode, setTraktCode] = useState<TraktDeviceCode | null>(null);
 
-  // Valeurs de démonstration masquées (en points uniquement, zéro vraie clé)
   const effectiveSettings: AppSettings = demoMode
     ? {
         ...settings,
         torBoxApiKey: 'demo-torbox-placeholder-key',
+        allDebridApiKey: 'demo-alldebrid-placeholder-key',
         tmdbApiKey: 'demo-tmdb-placeholder-key',
-        c411ApiKey: 'demo-c411-placeholder-key',
-        c411Enabled: true,
-        tr4kerApiKey: 'demo-tr4ker-placeholder-key',
-        tr4kerEnabled: true,
         playerChoice: settings.playerChoice || 'default',
       }
     : settings;
@@ -91,27 +88,6 @@ export function SettingsScreen({
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
-
-  // Sonde silencieuse du ratio si supporté par le tracker
-  useEffect(() => {
-    if (demoMode) return;
-    if (settings.c411Enabled && settings.c411ApiKey.trim()) {
-      void fetchOptionalTrackerRatio(settings.c411BaseUrl, settings.c411ApiKey).then(setC411Ratio);
-    } else {
-      setC411Ratio(null);
-    }
-  }, [demoMode, settings.c411ApiKey, settings.c411BaseUrl, settings.c411Enabled]);
-
-  useEffect(() => {
-    if (demoMode) return;
-    if (settings.tr4kerEnabled && settings.tr4kerApiKey.trim()) {
-      void fetchOptionalTrackerRatio(settings.tr4kerBaseUrl, settings.tr4kerApiKey).then(
-        setTr4kerRatio,
-      );
-    } else {
-      setTr4kerRatio(null);
-    }
-  }, [demoMode, settings.tr4kerApiKey, settings.tr4kerBaseUrl, settings.tr4kerEnabled]);
 
   // Polling Trakt Device Flow
   useEffect(() => {
@@ -158,6 +134,16 @@ export function SettingsScreen({
     }
   };
 
+  const testAllDebrid = async () => {
+    setStatus('alldebrid', 'Vérification...');
+    try {
+      const user = await getAllDebridUser(settings.allDebridApiKey);
+      setStatus('alldebrid', `Connecté : ${user.username} (${user.planName})`);
+    } catch (err) {
+      setStatus('alldebrid', err instanceof Error ? err.message : 'Erreur AllDebrid');
+    }
+  };
+
   const testTmdb = async () => {
     setStatus('tmdb', 'Vérification...');
     try {
@@ -165,19 +151,6 @@ export function SettingsScreen({
       setStatus('tmdb', msg);
     } catch (err) {
       setStatus('tmdb', err instanceof Error ? err.message : 'Erreur TMDB');
-    }
-  };
-
-  const testTracker = async (id: 'c411' | 'tr4ker', baseUrl: string, apiKey: string) => {
-    setStatus(id, 'Test Torznab...');
-    try {
-      const msg = await testTorznabConnection(baseUrl, apiKey);
-      setStatus(id, msg);
-      const ratio = await fetchOptionalTrackerRatio(baseUrl, apiKey);
-      if (id === 'c411') setC411Ratio(ratio);
-      else setTr4kerRatio(ratio);
-    } catch (err) {
-      setStatus(id, err instanceof Error ? err.message : 'Erreur tracker');
     }
   };
 
@@ -228,11 +201,12 @@ export function SettingsScreen({
   ];
 
   const hasTorBox = Boolean(effectiveSettings.torBoxApiKey.trim());
+  const hasAllDebrid = Boolean(effectiveSettings.allDebridApiKey.trim());
   const hasTmdb = Boolean(effectiveSettings.tmdbApiKey.trim());
 
   return (
     <div className="min-h-dvh pb-44 md:pb-20">
-      {/* Header sticky avec accès rapide aux 6 sections */}
+      {/* Header sticky avec accès rapide aux 5 sections */}
       <div className="safe-top sticky top-0 z-30 px-4 pb-3 pt-3 md:px-8 bg-[#06070b]/92 backdrop-blur-xl border-b border-white/[0.06]">
         <div className="flex items-center justify-between gap-3">
           <div>
@@ -267,6 +241,7 @@ export function SettingsScreen({
         {/* Résumé rapide d'état de configuration */}
         <div className="ios26-surface-card rounded-[22px] px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-[0.78rem]">
           <StatusPill ok={hasTorBox} label="TorBox" onClick={() => scrollToSection('sec-keys')} />
+          <StatusPill ok={hasAllDebrid} label="AllDebrid" onClick={() => scrollToSection('sec-keys')} />
           <StatusPill ok={hasTmdb} label="TMDB" onClick={() => scrollToSection('sec-keys')} />
           <StatusPill
             ok={true}
@@ -283,14 +258,6 @@ export function SettingsScreen({
             }`}
             onClick={() => scrollToSection('sec-player')}
           />
-          <StatusPill
-            ok={
-              (effectiveSettings.c411Enabled && Boolean(effectiveSettings.c411ApiKey.trim())) ||
-              (effectiveSettings.tr4kerEnabled && Boolean(effectiveSettings.tr4kerApiKey.trim()))
-            }
-            label="Trackers privés (optionnel)"
-            onClick={() => scrollToSection('sec-trackers')}
-          />
         </div>
 
         {/* 1. Services principaux — EN PREMIER pour être visible immédiatement */}
@@ -298,8 +265,38 @@ export function SettingsScreen({
           <div className="flex items-center gap-2">
             <KeyRound className="h-4.5 w-4.5 text-[#64d2ff]" />
             <h2 className="text-[1.05rem] font-bold text-white">
-              1. Clés API principales (TorBox & TMDB)
+              1. Clés API principales (TorBox, AllDebrid & TMDB)
             </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white/[0.03] border border-white/8 p-3.5">
+            <div>
+              <div className="text-[0.86rem] font-semibold text-white">Débrideur prioritaire</div>
+              <div className="text-[0.74rem] text-white/55">
+                Utilisez TorBox, AllDebrid ou les deux simultanément.
+              </div>
+            </div>
+            <div className="flex gap-1.5">
+              {(
+                [
+                  ['TORBOX', 'TorBox'],
+                  ['ALLDEBRID', 'AllDebrid'],
+                ] as [DebridProvider, string][]
+              ).map(([prov, label]) => (
+                <button
+                  key={prov}
+                  type="button"
+                  onClick={() => patchAndNotify({ preferredDebrid: prov }, `Débrideur : ${label}`)}
+                  className={`fluid-press rounded-full px-3.5 py-1.5 text-[0.76rem] font-semibold ${
+                    effectiveSettings.preferredDebrid === prov
+                      ? 'bg-white text-[#06070b]'
+                      : 'bg-white/10 text-white/75'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <SecretField
@@ -311,6 +308,19 @@ export function SettingsScreen({
             linkUrl="https://torbox.app/settings"
             onTest={testTorBox}
             status={statusMap.torbox}
+          />
+
+          <div className="h-px bg-white/10" />
+
+          <SecretField
+            label="Clé API AllDebrid"
+            value={effectiveSettings.allDebridApiKey}
+            onChange={(v) => onUpdateSettings({ allDebridApiKey: v })}
+            placeholder="Collez votre clé API AllDebrid"
+            linkLabel="Obtenir ma clé sur alldebrid.fr/apikeys"
+            linkUrl="https://alldebrid.fr/apikeys/"
+            onTest={testAllDebrid}
+            status={statusMap.alldebrid}
           />
 
           <div className="h-px bg-white/10" />
@@ -398,123 +408,12 @@ export function SettingsScreen({
           </div>
         </section>
 
-        {/* 3. Trackers Privés Torznab (C411 & Tr4ker) */}
-        <section
-          id="sec-trackers"
-          className="scroll-mt-36 ios26-surface-card rounded-[26px] p-5 space-y-5"
-        >
-          <div className="flex items-center gap-2">
-            <Shield className="h-4.5 w-4.5 text-[#ffd60a]" />
-            <h2 className="text-[1.02rem] font-bold text-white">
-              3. Trackers privés Torznab (C411 & Tr4ker)
-            </h2>
-          </div>
-
-          <div className="space-y-3">
-            <ToggleRow
-              label="Activer C411 (c411.org)"
-              description="Recherche Torznab privée en renfort de Torrentio."
-              checked={effectiveSettings.c411Enabled}
-              onChange={(v) => patchAndNotify({ c411Enabled: v }, v ? 'C411 activé' : 'C411 désactivé')}
-            />
-            {effectiveSettings.c411Enabled && (
-              <div className="space-y-3 pl-1">
-                <input
-                  type="url"
-                  value={effectiveSettings.c411BaseUrl}
-                  onChange={(e) => onUpdateSettings({ c411BaseUrl: e.target.value })}
-                  placeholder="https://c411.org/api"
-                  className="w-full rounded-2xl bg-black/35 border border-white/12 px-3.5 py-2.5 text-[0.84rem] text-white focus:border-[#0a84ff] focus:outline-none"
-                />
-                <SecretField
-                  label="Clé API C411"
-                  value={effectiveSettings.c411ApiKey}
-                  onChange={(v) => onUpdateSettings({ c411ApiKey: v })}
-                  placeholder="Clé API Torznab C411"
-                  linkLabel="Ouvrir c411.org/user/integrations"
-                  linkUrl="https://c411.org/user/integrations"
-                  onTest={() =>
-                    void testTracker('c411', effectiveSettings.c411BaseUrl, effectiveSettings.c411ApiKey)
-                  }
-                  status={statusMap.c411}
-                />
-                {c411Ratio && (
-                  <div className="inline-flex rounded-full bg-[#30d158]/15 px-3 py-1 text-[0.75rem] font-semibold text-[#30d158]">
-                    {c411Ratio}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="h-px bg-white/10" />
-
-          <div className="space-y-3">
-            <ToggleRow
-              label="Activer Tr4ker (tr4ker.net)"
-              description="Second tracker privé Torznab avec protection anti-ratio."
-              checked={effectiveSettings.tr4kerEnabled}
-              onChange={(v) =>
-                patchAndNotify({ tr4kerEnabled: v }, v ? 'Tr4ker activé' : 'Tr4ker désactivé')
-              }
-            />
-            {effectiveSettings.tr4kerEnabled && (
-              <div className="space-y-3 pl-1">
-                <input
-                  type="url"
-                  value={effectiveSettings.tr4kerBaseUrl}
-                  onChange={(e) => onUpdateSettings({ tr4kerBaseUrl: e.target.value })}
-                  placeholder="https://tr4ker.net/api/torznab"
-                  className="w-full rounded-2xl bg-black/35 border border-white/12 px-3.5 py-2.5 text-[0.84rem] text-white focus:border-[#0a84ff] focus:outline-none"
-                />
-                <SecretField
-                  label="Clé API Tr4ker"
-                  value={effectiveSettings.tr4kerApiKey}
-                  onChange={(v) => onUpdateSettings({ tr4kerApiKey: v })}
-                  placeholder="Clé API Torznab Tr4ker"
-                  linkLabel="Ouvrir tr4ker.net"
-                  linkUrl="https://tr4ker.net"
-                  onTest={() =>
-                    void testTracker(
-                      'tr4ker',
-                      effectiveSettings.tr4kerBaseUrl,
-                      effectiveSettings.tr4kerApiKey,
-                    )
-                  }
-                  status={statusMap.tr4ker}
-                />
-                {tr4kerRatio && (
-                  <div className="inline-flex rounded-full bg-[#30d158]/15 px-3 py-1 text-[0.75rem] font-semibold text-[#30d158]">
-                    {tr4kerRatio}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="h-px bg-white/10" />
-
-          <ToggleRow
-            label="Mode anti-ratio : fallback uniquement"
-            description="N’interroge C411 et Tr4ker automatiquement que si Torrentio n’a aucune source française déjà en cache TorBox."
-            checked={effectiveSettings.privateTrackersFallbackOnly}
-            onChange={(v) => onUpdateSettings({ privateTrackersFallbackOnly: v })}
-          />
-
-          <ToggleRow
-            label="Confirmer avant un torrent privé non caché (seed=2)"
-            description="Affiche une confirmation avant d’envoyer un .torrent privé non caché sur TorBox."
-            checked={effectiveSettings.confirmBeforePrivateUncached}
-            onChange={(v) => onUpdateSettings({ confirmBeforePrivateUncached: v })}
-          />
-        </section>
-
-        {/* 4. Trakt.tv */}
+        {/* 3. Trakt.tv */}
         <section
           id="sec-trakt"
           className="scroll-mt-36 ios26-surface-card rounded-[26px] p-5 space-y-4"
         >
-          <div className="type-overline">4. Synchronisation Trakt.tv (optionnel)</div>
+          <div className="type-overline">3. Synchronisation Trakt.tv (optionnel)</div>
           <SecretField
             label="Trakt Client ID"
             value={effectiveSettings.traktClientId}
@@ -582,12 +481,12 @@ export function SettingsScreen({
           {statusMap.trakt && <div className="text-[0.78rem] text-[#64d2ff]">{statusMap.trakt}</div>}
         </section>
 
-        {/* 5. Addons Stremio */}
+        {/* 4. Addons Stremio */}
         <section
           id="sec-addons"
           className="scroll-mt-36 ios26-surface-card rounded-[26px] p-5 space-y-4"
         >
-          <div className="type-overline">5. Addons Stremio (Option B Souveraine)</div>
+          <div className="type-overline">4. Addons Stremio (Option B Souveraine)</div>
 
           <div className="space-y-2.5">
             {addons.map((addon) => (
@@ -643,14 +542,14 @@ export function SettingsScreen({
           {statusMap.addon && <div className="text-[0.78rem] text-[#64d2ff]">{statusMap.addon}</div>}
         </section>
 
-        {/* 6. Qualité & Langues */}
+        {/* 5. Qualité & Langues */}
         <section
           id="sec-quality"
           className="scroll-mt-36 ios26-surface-card rounded-[26px] p-5 space-y-4"
         >
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="h-4 w-4 text-[#64d2ff]" />
-            <h2 className="text-[1.02rem] font-bold text-white">6. Qualité & Langues</h2>
+            <h2 className="text-[1.02rem] font-bold text-white">5. Qualité & Langues</h2>
           </div>
 
           <ToggleRow
@@ -804,13 +703,13 @@ function ToggleRow({
   label: string;
   description: string;
   checked: boolean;
-  onChange: (val: boolean) => void;
+  onChange: (next: boolean) => void;
 }) {
   return (
-    <div className="flex items-start justify-between gap-4">
+    <div className="flex items-center justify-between gap-4">
       <div>
         <div className="text-[0.88rem] font-semibold text-white">{label}</div>
-        <div className="mt-0.5 text-[0.75rem] leading-relaxed text-white/55">{description}</div>
+        <div className="mt-0.5 text-[0.75rem] leading-snug text-white/55">{description}</div>
       </div>
       <button
         type="button"
@@ -818,12 +717,12 @@ function ToggleRow({
         aria-checked={checked}
         onClick={() => onChange(!checked)}
         className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
-          checked ? 'bg-[#30d158]' : 'bg-white/18'
+          checked ? 'bg-[#30d158]' : 'bg-white/15'
         }`}
       >
         <span
-          className={`block h-5.5 w-5.5 rounded-full bg-white shadow transition-transform ${
-            checked ? 'translate-x-[22px]' : 'translate-x-[3px]'
+          className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform ${
+            checked ? 'translate-x-5.5' : 'translate-x-0.5'
           }`}
         />
       </button>

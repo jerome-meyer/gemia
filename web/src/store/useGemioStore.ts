@@ -16,15 +16,9 @@ const KEYS = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   torBoxApiKey: '',
+  allDebridApiKey: '',
+  preferredDebrid: 'TORBOX',
   tmdbApiKey: '',
-  c411ApiKey: '',
-  c411BaseUrl: 'https://c411.org/api',
-  c411Enabled: false,
-  tr4kerApiKey: '',
-  tr4kerBaseUrl: 'https://tr4ker.net/api/torznab',
-  tr4kerEnabled: false,
-  privateTrackersFallbackOnly: true,
-  confirmBeforePrivateUncached: true,
   traktClientId: '',
   traktClientSecret: '',
   traktAccessToken: '',
@@ -40,7 +34,7 @@ const DEFAULT_ADDONS: StremioAddonConfig[] = [
   {
     baseUrl: DEFAULT_TORRENTIO_URL,
     name: 'Torrentio (Officiel — sans clé)',
-    description: 'Scraper principal Option B souveraine (résolution directe via votre API TorBox).',
+    description: 'Scraper principal Option B souveraine (résolution directe via TorBox ou AllDebrid).',
     enabled: true,
     isBuiltIn: true,
   },

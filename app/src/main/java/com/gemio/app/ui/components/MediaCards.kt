@@ -320,7 +320,6 @@ fun StreamSourceCard(
     val isTopPick = source.isRecommendedForNetwork
     val borderCol = when {
         isTopPick -> Color(0x55FFFFFF)
-        source.provider.isPrivateTracker && !source.isCachedOnTorBox -> GemioColors.AmberWarn.copy(alpha = 0.35f)
         else -> GemioColors.SubtleBorder
     }
 
@@ -360,7 +359,7 @@ fun StreamSourceCard(
                 )
                 Text(
                     text = source.providerBadge,
-                    color = if (source.provider.isPrivateTracker) GemioColors.AmberWarn else GemioColors.TextMuted,
+                    color = GemioColors.TextMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -376,11 +375,15 @@ fun StreamSourceCard(
                 }
                 if (source.isCachedOnTorBox) {
                     LiquidGlassBadge(
-                        text = if (source.provider.isPrivateTracker) "En cache TorBox (0 ratio)" else "En cache TorBox",
+                        text = "En cache TorBox",
                         color = GemioColors.EmeraldCache
                     )
-                } else if (source.provider.isPrivateTracker) {
-                    LiquidGlassBadge("Privé · Non caché (ratio)", GemioColors.AmberWarn)
+                }
+                if (source.isCachedOnAllDebrid) {
+                    LiquidGlassBadge(
+                        text = "En cache AllDebrid",
+                        color = GemioColors.EmeraldCache
+                    )
                 }
             }
 
@@ -451,14 +454,13 @@ fun StreamSourceCard(
                         modifier = Modifier.size(19.dp)
                     )
                     Text(
-                        text = if (isResolving) "Préparation TorBox…" else "Lire",
+                        text = if (isResolving) "Préparation du flux…" else "Lire",
                         color = if (isTopPick) Color.Black else Color.White,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp
                     )
                 }
 
-                // Téléchargement hors-ligne STRICTEMENT réservé aux sources Torrentio (TorBox)
                 if (source.canDownloadOffline && onDownloadOffline != null) {
                     LiquidGlassButton(
                         onClick = onDownloadOffline,
@@ -480,62 +482,6 @@ fun StreamSourceCard(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun PrivateTrackerConfirmDialog(
-    source: StreamSource,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    FluidGlassSheet(onDismiss = onDismiss) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.Warning, contentDescription = null, tint = GemioColors.AmberWarn)
-                Text(
-                    text = "Tracker privé · Protection Ratio",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = GemioColors.TextPrimary
-                )
-            }
-            Text(
-                text = "Cette source provient de ${source.providerBadge} et n'est pas encore en cache sur TorBox. " +
-                    "Gemio l'enverra à TorBox avec le mode seed forcé (seed=2) pour préserver votre ratio, " +
-                    "mais cela comptera dans votre téléchargement sur le tracker.",
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                color = GemioColors.TextSecondary
-            )
-            Text(
-                text = source.fileName ?: source.rawTitle,
-                fontSize = 12.sp,
-                color = GemioColors.TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                LiquidGlassButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                    Text("Annuler", color = Color.White, fontWeight = FontWeight.Medium)
-                }
-                LiquidGlassButton(
-                    onClick = onConfirm,
-                    primary = true,
-                    accentColor = GemioColors.AmberWarn,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Continuer (seed=2)", color = Color.Black, fontWeight = FontWeight.Bold)
-                }
-            }
-            Spacer(Modifier.height(6.dp))
         }
     }
 }

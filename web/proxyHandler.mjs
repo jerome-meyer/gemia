@@ -2,7 +2,7 @@
  * Proxy CORS léger et sécurisé pour la PWA iOS / Web Gemio :
  * - Autorise uniquement les requêtes HTTPS publiques (bloque SSRF vers localhost / LAN privé)
  * - Ne logue et ne stocke JAMAIS aucune clé API (transite uniquement en mémoire)
- * - Permet à Safari iOS / navigateurs d'interroger TorBox, Torrentio, Addons Stremio, c411.org, tr4ker.net et Trakt sans blocage CORS.
+ * - Permet à Safari iOS / navigateurs d'interroger TorBox, AllDebrid, Torrentio, Addons Stremio et Trakt sans blocage CORS.
  */
 import net from 'node:net';
 

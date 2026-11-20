@@ -20,9 +20,7 @@ import java.io.FileOutputStream
 import java.util.UUID
 
 /**
- * Gestionnaire de téléchargements hors-ligne via WorkManager.
- * RÈGLE DE SÉCURITÉ RATIO : autorisé UNIQUEMENT pour les sources provenant de Torrentio (TorBox public),
- * strictement interdit pour les trackers privés (c411.org et tr4ker.net).
+ * Gestionnaire de téléchargements hors-ligne via WorkManager (via TorBox ou AllDebrid).
  */
 class GemioDownloadManager(
     private val context: Context,
@@ -36,7 +34,7 @@ class GemioDownloadManager(
         playback: ResolvedPlayback
     ): Result<String> = runCatching {
         require(playback.source.canDownloadOffline) {
-            "Téléchargement bloqué : réservé exclusivement aux sources Torrentio (TorBox) pour préserver votre ratio sur les trackers privés."
+            "Téléchargement non disponible pour cette source."
         }
 
         val id = UUID.randomUUID().toString()
@@ -53,7 +51,7 @@ class GemioDownloadManager(
                 title = playback.title,
                 subtitle = playback.subtitle,
                 posterPath = posterPath,
-                sourceName = "Torrentio • TorBox",
+                sourceName = "${playback.source.providerBadge} • ${playback.debridProvider.displayName}",
                 qualityLabel = "${playback.source.resolutionLabel} • ${playback.source.audio.label}",
                 localFilePath = targetFile.absolutePath,
                 bytesDownloaded = 0L,

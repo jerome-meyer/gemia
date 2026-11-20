@@ -1,5 +1,7 @@
 export type MediaType = 'MOVIE' | 'TV' | 'ANIME';
 
+export type DebridProvider = 'TORBOX' | 'ALLDEBRID';
+
 export interface MediaItem {
   id: number;
   mediaType: MediaType;
@@ -41,13 +43,9 @@ export interface MediaDetail {
   seasons: SeasonSummary[];
 }
 
-export type SourceProvider =
-  | 'TORRENTIO'
-  | 'STREMIO_ADDON'
-  | 'C411_PRIVATE'
-  | 'TR4KER_PRIVATE';
+export type SourceProvider = 'TORRENTIO' | 'STREMIO_ADDON';
 
-export type ProviderFilter = 'TORRENTIO' | 'C411' | 'TR4KER';
+export type ProviderFilter = 'TORRENTIO' | 'STREMIO_ADDON';
 
 export type StreamFilterMode =
   | 'ALL_ELIGIBLE'
@@ -89,7 +87,6 @@ export interface StreamSource {
   fileName: string | null;
   provider: SourceProvider;
   providerBadge: string;
-  isPrivateTracker: boolean;
   canDownloadOffline: boolean;
   infoHash: string | null;
   magnetUrl: string | null;
@@ -107,6 +104,7 @@ export interface StreamSource {
   audio: AudioTrackInfo;
   subtitles: SubtitleTrackInfo;
   isCachedOnTorBox: boolean;
+  isCachedOnAllDebrid: boolean;
   isRecommendedForNetwork: boolean;
   estimatedBitrateMbps: number | null;
   score: number;
@@ -124,15 +122,9 @@ export interface StremioAddonConfig {
 
 export interface AppSettings {
   torBoxApiKey: string;
+  allDebridApiKey: string;
+  preferredDebrid: DebridProvider;
   tmdbApiKey: string;
-  c411ApiKey: string;
-  c411BaseUrl: string;
-  c411Enabled: boolean;
-  tr4kerApiKey: string;
-  tr4kerBaseUrl: string;
-  tr4kerEnabled: boolean;
-  privateTrackersFallbackOnly: boolean;
-  confirmBeforePrivateUncached: boolean;
   traktClientId: string;
   traktClientSecret: string;
   traktAccessToken: string;
@@ -167,6 +159,14 @@ export interface TorBoxUser {
   isSubscribed: boolean;
 }
 
+export interface AllDebridUser {
+  username: string;
+  email: string;
+  planName: string;
+  isPremium: boolean;
+  fidelityPoints: number;
+}
+
 export interface TorBoxFile {
   id: number;
   name: string;
@@ -184,6 +184,7 @@ export interface TorBoxTorrent {
   cached: boolean;
   active: boolean;
   files: TorBoxFile[];
+  debridProvider?: DebridProvider;
 }
 
 export interface ResolvedPlayback {
@@ -194,6 +195,7 @@ export interface ResolvedPlayback {
   fileId?: number;
   infoHash?: string | null;
   isFromCache: boolean;
+  debridProvider?: DebridProvider;
   source: StreamSource;
 }
 

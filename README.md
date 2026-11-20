@@ -24,16 +24,16 @@ Gemio fonctionne selon une **architecture souveraine (« Option B »)** : aucune
 flowchart LR
     UI["Gemio UI (iOS 26 Liquid Glass)<br/>Mobile · Tablette · Freebox Pop TV"]
     TMDB["TMDB API<br/>Catalogue, Tendances, Fiches, IDs IMDb"]
-    SCRAP["Scrapers<br/>Torrentio (sans clé) · Addons Stremio<br/>Fallback : c411.org & tr4ker.net (Torznab)"]
+    SCRAP["Scrapers<br/>Torrentio (sans clé) · Addons Stremio"]
     RANK["Parseur & Classement<br/>Audio / Sous-titres séparés · Débit réseau<br/>Plafond 10 / 15 sources"]
-    TORBOX["TorBox API v1 (Direct)<br/>checkcached · createtorrent · requestdl"]
+    DEBRID["Débrideurs directs (Option B)<br/>TorBox API v1 & AllDebrid API v4"]
     PLAY["Lecteur hybride<br/>Media3 + FFmpeg ou Lecteur tiers (VLC, Nova...)"]
 
     UI --> TMDB
     UI --> SCRAP
     SCRAP --> RANK
-    RANK --> TORBOX
-    TORBOX --> PLAY
+    RANK --> DEBRID
+    DEBRID --> PLAY
 ```
 
 ### Points clés du fonctionnement
@@ -41,23 +41,17 @@ flowchart LR
 1. **Catalogue & Découverte (TMDB)**
    - **Onglet Explorer** : mise en avant cinéma plein écran, *Reprendre la lecture* (progression locale enregistrée), *Films du moment*, *Séries tendances*, *Animés populaires* et *Grands classiques*.
    - **Onglet Recherche** : 10 bandes de découverte style Netflix mises en cache (*Populaires cette semaine*, *Nouveautés*, *Films populaires*, *Séries du moment*, *Animés incontournables*, *Les 10/10 & Chefs-d'œuvre*, *Grands classiques*, *Action & Sci-Fi*, *Thrillers & Mystère*, *Comédies*) + recherche instantanée filtrable par *Tout / Films / Séries / Animés*.
-2. **Scraping & Débridage direct (Option B)**
-   - **Torrentio** et vos **addons Stremio** sont interrogés **sans clé TorBox** pour récupérer uniquement les `infoHash` et métadonnées.
-   - Gemio vérifie ensuite le cache en lot directement auprès de `api.torbox.app` (`checkcached`), crée le torrent si besoin (`createtorrent`) et génère un lien HTTPS CDN frais (`requestdl`) au moment de la lecture.
-3. **Trackers privés (`c411.org` & `tr4ker.net`) avec protection du ratio**
-   - Interrogation via le protocole **Torznab XML** (`imdbid=tt...` + `tmdbid`, avec fallback par titre FR / titre original).
-   - **Cascade anti-ratio** : Torrentio reste toujours prioritaire. Par défaut (*Mode Fallback uniquement*), les trackers privés ne sont interrogés que si Torrentio n'a **aucune VF en cache TorBox** ou sur clic explicite.
-   - **Zéro impact si déjà en cache** : si le hash est déjà dans le cache TorBox (`En cache TorBox (0 ratio)`), aucun téléchargement n'est comptabilisé sur le tracker.
-   - **Confirmation & Seed forcé** : si un torrent privé n'est pas en cache, Gemio affiche une feuille de confirmation et envoie le `.torrent` à TorBox avec **`seed=2`** (forçage du seed côté TorBox).
-   - **Téléchargement hors-ligne bloqué sur les trackers privés** : le bouton *Télécharger* n'apparaît (et n'est autorisé en code) **que** sur les sources **Torrentio (TorBox)**.
-4. **Parseur Audio / Sous-titres séparés & Limitation des sources**
+2. **Scraping & Débridage direct (Option B : TorBox & AllDebrid)**
+   - **Torrentio** et vos **addons Stremio** sont interrogés **sans clé API** pour récupérer uniquement les `infoHash` et métadonnées.
+   - Vous pouvez configurer **TorBox**, **AllDebrid** ou **les deux simultanément** : Gemia vérifie le cache en direct auprès de `api.torbox.app` et/ou `api.alldebrid.com`, puis génère un lien HTTPS CDN frais au moment de la lecture.
+3. **Parseur Audio / Sous-titres séparés & Limitation des sources**
    - Chaque carte affiche sur deux lignes distinctes la **Bande son** (`🇫🇷 VFF (TrueFrench)`, `🇫🇷🇬🇧 MULTI`, `🇫🇷 VF`, `🇨🇦 VFQ`, `🇯🇵 VO Japonaise`, etc. + codec audio) et les **Sous-titres** (`🇫🇷 FR (VOSTFR)`, `🇬🇧 EN (VOSTA)`, etc.) — ou *Non précisé* si absent des métadonnées.
    - Hiérarchie linguistique : **VFF > MULTI > VF > VFQ > VOSTFR > VOSTA** (minimum par défaut, 480p autorisé pour les vieux films).
    - **Plafonds d'affichage intelligents** pour éviter les listes de 300+ résultats :
      - **Sans filtre de source (toutes mélangées)** : **15 sources max** (les 15 meilleures).
-     - **1 seule source sélectionnée** (*Torrentio*, *C411* ou *Tr4ker*) : **10 sources max**.
-     - **2 ou 3 sources sélectionnées** : **15 sources max**.
-5. **Lecteur vidéo hybride & Bouton de secours**
+     - **1 seule source sélectionnée** (*Torrentio* ou *Addons Stremio*) : **10 sources max**.
+     - **2 sources sélectionnées** : **15 sources max**.
+4. **Lecteur vidéo hybride & Bouton de secours**
    - **Lecteur intégré** : AndroidX **Media3 (ExoPlayer)** + **décodeurs FFmpeg Jellyfin** (AC3, EAC3, DTS, TrueHD, FLAC, MKV, HDR, sous-titres embarqués), sélection des pistes audio/sous-titres, reprise automatique et scrobble Trakt.
    - **Lecteurs tiers & Secours** : possibilité de choisir son lecteur par défaut dans les Réglages, plus un bouton **« Ça ne marche pas ? Essayer une autre application »** ouvrant une feuille listant vos apps vidéo installées et des recommandations (**VLC**, **Nova Video Player**, **Just (Video) Player**, **mpvKt**).
 
@@ -111,19 +105,20 @@ Toutes les clés saisies dans l'onglet **Réglages** sont chiffrées localement 
 
 ### Tableau récapitulatif des clés
 
-| Service | Statut | Où récupérer la clé | Ce que cela active dans Gemio |
+| Service | Statut | Où récupérer la clé | Ce que cela active dans Gemia |
 | :--- | :---: | :--- | :--- |
-| **TorBox** | **Obligatoire** | [torbox.app/settings](https://torbox.app/settings) | Vérification du cache instantané (`checkcached`), résolution directe des flux streaming (`requestdl`), gestion de votre **Cloud TorBox** et téléchargements hors-ligne. |
+| **TorBox** | **TorBox ou AllDebrid requis** | [torbox.app/settings](https://torbox.app/settings) | Vérification du cache instantané (`checkcached`), résolution directe des flux streaming (`requestdl`), gestion de votre **Cloud TorBox** et téléchargements hors-ligne. |
+| **AllDebrid** | **TorBox ou AllDebrid requis** | [alldebrid.fr/apikeys](https://alldebrid.fr/apikeys/) | Débridage direct des magnets (`/v4/magnet/upload`, `/v4/magnet/files`, `/v4/link/unlock`), gestion de votre **Cloud AllDebrid** et téléchargements hors-ligne. |
 | **TMDB** | **Obligatoire** | [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api) | Catalogue complet (Films, Séries, Animés), bandes découverte de la Recherche, fiches détaillées, saisons/épisodes et résolution des identifiants IMDb. Accepte aussi bien la **clé API v3** que le **Read Access Token (Bearer v4)**. |
 | **Trakt** | Facultatif | [trakt.tv/oauth/applications](https://trakt.tv/oauth/applications) | Connexion par code court sur `trakt.tv/activate` (OAuth Device Flow, utilisable à la télécommande sur TV). Active le **scrobbling automatique** (début, pause, fin de lecture). |
 | **Addons Stremio** | Facultatif *(Torrentio pré-activé)* | URL `manifest.json` d'un addon | Permet d'ajouter d'autres scrapers compatibles Stremio (ex. Comet, MediaFusion, Jackettio) en plus de **Torrentio** (déjà pré-configuré sans clé). |
-| **c411.org** | Facultatif | [c411.org/user/integrations](https://c411.org/user/integrations) | Recherche Torznab (`https://c411.org/api`) en fallback ou à la demande, avec test `?t=caps`, détection du cache TorBox et affichage automatique du ratio si votre clé y a accès. |
-| **tr4ker.net** | Facultatif | [tr4ker.net](https://tr4ker.net) *(paramètres API du compte)* | Recherche Torznab (`https://tr4ker.net/api/torznab`) en fallback ou à la demande, avec test `?t=caps` et détection du cache TorBox. |
 
 ### Détail de chaque réglage dans l'application
 
-1. **TorBox · Option B souveraine**
+1. **Débrideurs · TorBox & AllDebrid (Option B souveraine)**
+   - Choix du débrideur prioritaire (**TorBox** ou **AllDebrid**).
    - *Clé API TorBox* + bouton **Sauvegarder & Tester TorBox** : vérifie la validité de votre clé et affiche votre email + votre forfait TorBox (Essential, Standard, Pro).
+   - *Clé API AllDebrid* + bouton **Sauvegarder & Tester AllDebrid** : vérifie la validité de votre clé et affiche votre identifiant + statut Premium AllDebrid.
 2. **Catalogue & Métadonnées (TMDB)**
    - *Clé API TMDB* + bouton **Sauvegarder & Tester TMDB** : valide l'accès à l'API TMDB (détection automatique v3 / v4).
 3. **Synchronisation Trakt**
@@ -131,11 +126,7 @@ Toutes les clés saisies dans l'onglet **Réglages** sont chiffrées localement 
 4. **Addons Stremio**
    - Activez ou désactivez **Torrentio** ou n'importe quel addon personnalisé.
    - Collez l'URL `manifest.json` d'un addon pour le valider et l'ajouter (suppression libre pour les addons personnalisés).
-5. **Trackers privés · Protection ratio**
-   - **Mode Fallback uniquement** *(activé par défaut)* : n'interroge `c411.org` et `tr4ker.net` que si Torrentio n'a pas de VF en cache TorBox (ou lorsque vous cliquez sur leur filtre / le bouton manuel dans une fiche).
-   - **Confirmer avant un torrent privé non caché** *(activé par défaut)* : ouvre une feuille d'avertissement avant tout envoi sur TorBox (`seed=2`) susceptible d'impacter votre ratio.
-   - **c411.org & tr4ker.net** : switch d'activation immédiate, URL Torznab personnalisable, clé API chiffrée, lien direct vers le site et bouton **Sauvegarder & Tester** (`?t=caps`).
-6. **Lecteur vidéo, Langues & Qualité**
+5. **Lecteur vidéo, Langues & Qualité**
    - **Mode de lecture** :
      - *Lecteur intégré Gemio (Media3 + FFmpeg)* — contrôles iOS 26, pistes audio/ST et reprise à la seconde près.
      - *Demander à chaque lecture* — ouvre la feuille de choix de lecteur avant de lancer.

@@ -3,7 +3,6 @@ import {
   Film,
   Music,
   Play,
-  ShieldAlert,
   Sparkles,
   Star,
   Subtitles,
@@ -19,7 +18,6 @@ import {
   type StreamSource,
   type WatchProgressEntry,
 } from '../types/models.ts';
-import { FluidGlassSheet } from './FluidGlassSheet.tsx';
 
 export function PosterCard({
   item,
@@ -158,17 +156,19 @@ export function StreamSourceCard({
             </span>
           )}
 
-          {source.isCachedOnTorBox ? (
+          {source.isCachedOnTorBox && (
             <span className="inline-flex items-center gap-1 rounded-full bg-[#30d158]/18 px-2.5 py-0.5 text-[0.72rem] font-semibold text-[#30d158]">
               <Zap className="h-3 w-3" />
               En cache TorBox
             </span>
-          ) : source.isPrivateTracker ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-[#ffd60a]/16 px-2.5 py-0.5 text-[0.72rem] font-semibold text-[#ffd60a]">
-              <ShieldAlert className="h-3 w-3" />
-              Privé · Non caché (ratio)
+          )}
+
+          {source.isCachedOnAllDebrid && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#30d158]/18 px-2.5 py-0.5 text-[0.72rem] font-semibold text-[#30d158]">
+              <Zap className="h-3 w-3" />
+              En cache AllDebrid
             </span>
-          ) : null}
+          )}
         </div>
 
         {source.seeders > 0 && (
@@ -209,17 +209,16 @@ export function StreamSourceCard({
           className="fluid-press flex flex-1 items-center justify-center gap-2 rounded-full bg-white px-4 py-2.5 text-[0.88rem] font-bold text-[#06070b] disabled:opacity-50"
         >
           <Play className="h-4 w-4 fill-current" />
-          {busy ? 'Résolution TorBox...' : 'Lire'}
+          {busy ? 'Résolution en cours...' : 'Lire'}
         </button>
 
-        {/* Téléchargement strictement réservé à Torrentio */}
         {source.canDownloadOffline && onDownload && (
           <button
             type="button"
             disabled={busy}
             onClick={onDownload}
-            aria-label="Télécharger le fichier depuis TorBox"
-            title="Télécharger (Torrentio uniquement)"
+            aria-label="Télécharger le fichier"
+            title="Télécharger"
             className="fluid-press flex items-center justify-center gap-1.5 rounded-full bg-white/10 px-4 py-2.5 text-[0.84rem] font-semibold text-white hover:bg-white/15 disabled:opacity-50"
           >
             <Download className="h-4 w-4" />
@@ -228,59 +227,5 @@ export function StreamSourceCard({
         )}
       </div>
     </div>
-  );
-}
-
-export function PrivateTrackerConfirmSheet({
-  source,
-  onCancel,
-  onConfirm,
-}: {
-  source: StreamSource | null;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <FluidGlassSheet
-      open={Boolean(source)}
-      onClose={onCancel}
-      title="Tracker privé non caché"
-      subtitle="Protection anti-ratio activée"
-    >
-      <div className="space-y-4">
-        <div className="rounded-2xl bg-[#ffd60a]/10 border border-[#ffd60a]/25 p-3.5 text-[0.84rem] leading-relaxed text-white/85">
-          Cette release provient de <strong>{source?.providerBadge}</strong> et n’est pas encore en
-          cache sur TorBox. Si vous la lancez, TorBox téléchargera le fichier avec le{' '}
-          <strong>seed activé (mode seed=2)</strong> pour protéger votre ratio, mais cela comptera
-          dans votre téléchargement sur le tracker.
-        </div>
-
-        {source && (
-          <div className="rounded-2xl bg-white/[0.05] p-3 text-[0.8rem] text-white/75">
-            <div className="font-semibold text-white">
-              {source.resolutionLabel} · {source.formattedSize}
-            </div>
-            <div className="mt-1 truncate text-white/55">{source.fileName ?? source.rawTitle}</div>
-          </div>
-        )}
-
-        <div className="flex gap-2.5 pt-1">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="fluid-press flex-1 rounded-full bg-white/10 py-3 text-[0.88rem] font-semibold text-white"
-          >
-            Annuler
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            className="fluid-press flex-1 rounded-full bg-[#0a84ff] py-3 text-[0.88rem] font-bold text-white"
-          >
-            Lancer (seed=2)
-          </button>
-        </div>
-      </div>
-    </FluidGlassSheet>
   );
 }

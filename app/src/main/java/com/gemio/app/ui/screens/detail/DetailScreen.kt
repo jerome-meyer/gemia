@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -63,7 +62,6 @@ import com.gemio.app.domain.model.ProviderFilter
 import com.gemio.app.domain.model.ResolvedPlayback
 import com.gemio.app.domain.model.StreamFilterMode
 import com.gemio.app.domain.model.StreamSource
-import com.gemio.app.ui.components.PrivateTrackerConfirmDialog
 import com.gemio.app.ui.components.StreamSourceCard
 import com.gemio.app.ui.screens.player.FallbackPlayerDialog
 import com.gemio.app.ui.screens.player.PlayerActivity
@@ -112,7 +110,6 @@ fun DetailScreen(
     var searchingSources by remember { mutableStateOf(false) }
 
     var resolvingSourceId by remember { mutableStateOf<String?>(null) }
-    var pendingPrivateConfirmSource by remember { mutableStateOf<StreamSource?>(null) }
     var lastResolvedPlayback by remember { mutableStateOf<ResolvedPlayback?>(null) }
     var fallbackDialogPlayback by remember { mutableStateOf<ResolvedPlayback?>(null) }
     var playbackError by remember { mutableStateOf<String?>(null) }
@@ -122,8 +119,7 @@ fun DetailScreen(
     fun runSourceSearch(
         currentDetail: MediaDetail,
         season: Int?,
-        episode: Int?,
-        includePrivate: Boolean = false
+        episode: Int?
     ) {
         val currentSettings = settings ?: return
         scope.launch {
@@ -135,7 +131,6 @@ fun DetailScreen(
                     settings = currentSettings,
                     season = season,
                     episode = episode,
-                    includePrivateTrackersExplicitly = includePrivate,
                     filterMode = filterMode,
                     selectedProviders = selectedProviders
                 )
@@ -248,13 +243,9 @@ fun DetailScreen(
         }
     }
 
-    fun resolveAndPlay(source: StreamSource, bypassPrivateConfirm: Boolean = false) {
+    fun resolveAndPlay(source: StreamSource) {
         val curSettings = settings ?: return
         val curDetail = detail ?: return
-        if (source.provider.isPrivateTracker && !source.isCachedOnTorBox && curSettings.confirmBeforePrivateUncached && !bypassPrivateConfirm) {
-            pendingPrivateConfirmSource = source
-            return
-        }
         scope.launch {
             resolvingSourceId = source.id
             playbackError = null
@@ -273,7 +264,7 @@ fun DetailScreen(
             }.onSuccess { resolved ->
                 launchResolved(resolved)
             }.onFailure { err ->
-                playbackError = err.message ?: "Impossible de préparer le flux TorBox"
+                playbackError = err.message ?: "Impossible de préparer le flux via TorBox / AllDebrid"
             }
             resolvingSourceId = null
         }
@@ -604,10 +595,6 @@ fun DetailScreen(
                                 add("${displayedSources.size} affichées (max $maxCap)")
                                 add("Torrentio : ${res.torrentioCount}")
                                 if (res.addonCount > 0) add("Addons : ${res.addonCount}")
-                                if (res.privateTrackersQueried) {
-                                    if (settings?.c411Enabled == true) add("C411 : ${res.c411Count}")
-                                    if (settings?.tr4kerEnabled == true) add("Tr4ker : ${res.tr4kerCount}")
-                                }
                             }
                             Text(
                                 text = summaryParts.joinToString("  ·  "),
@@ -617,14 +604,11 @@ fun DetailScreen(
                             )
                         }
 
-                        // Filtre multi-sélection par provenance (1 source = max 10, 2/3 ou toutes = max 15)
+                        // Filtre multi-sélection par provenance si des addons personnalisés sont présents
                         val availableProviders = buildList {
                             add(ProviderFilter.TORRENTIO)
-                            if (settings?.c411Enabled == true && !settings?.c411ApiKey.isNullOrBlank()) {
-                                add(ProviderFilter.C411)
-                            }
-                            if (settings?.tr4kerEnabled == true && !settings?.tr4kerApiKey.isNullOrBlank()) {
-                                add(ProviderFilter.TR4KER)
+                            if ((searchResult?.addonCount ?: 0) > 0) {
+                                add(ProviderFilter.STREMIO_ADDON)
                             }
                         }
                         if (availableProviders.size > 1) {
@@ -649,18 +633,6 @@ fun DetailScreen(
                                                 selectedProviders - pf
                                             } else {
                                                 selectedProviders + pf
-                                            }
-                                            // Si l'utilisateur sélectionne C411 ou Tr4ker et qu'ils n'ont pas encore été interrogés, on lance la recherche
-                                            val needsPrivateQuery = (pf == ProviderFilter.C411 || pf == ProviderFilter.TR4KER) &&
-                                                !isSel &&
-                                                searchResult?.privateTrackersQueried == false
-                                            if (needsPrivateQuery) {
-                                                runSourceSearch(
-                                                    currentDetail = curDetail,
-                                                    season = selectedEpisode?.seasonNumber,
-                                                    episode = selectedEpisode?.episodeNumber,
-                                                    includePrivate = true
-                                                )
                                             }
                                         }
                                     )
@@ -698,38 +670,6 @@ fun DetailScreen(
                             }
                         }
 
-                        val res = searchResult
-                        if (res != null && res.privateTrackersAvailable && !res.privateTrackersQueried) {
-                            LiquidGlassButton(
-                                onClick = {
-                                    runSourceSearch(
-                                        currentDetail = curDetail,
-                                        season = selectedEpisode?.seasonNumber,
-                                        episode = selectedEpisode?.episodeNumber,
-                                        includePrivate = true
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = pad)
-                            ) {
-                                Icon(Icons.Rounded.Shield, contentDescription = null, tint = GemioColors.AmberWarn, modifier = Modifier.size(18.dp))
-                                Text(
-                                    "Chercher aussi sur vos trackers privés (C411 / Tr4ker)",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        } else if (res?.usedAutomaticPrivateFallback == true) {
-                            Text(
-                                text = "Aucune VF en cache sur Torrentio : recherche étendue automatiquement à vos trackers privés.",
-                                color = GemioColors.AmberWarn,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = pad)
-                            )
-                        }
-
                         if (playbackError != null) {
                             ContentSurfaceCard(
                                 borderColor = GemioColors.RoseDanger.copy(alpha = 0.5f),
@@ -758,7 +698,7 @@ fun DetailScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
-                                Text("Recherche sur Torrentio & vérification du cache TorBox…", color = GemioColors.TextSecondary, fontSize = 13.sp)
+                                Text("Recherche sur Torrentio & vérification du cache TorBox / AllDebrid…", color = GemioColors.TextSecondary, fontSize = 13.sp)
                             }
                         }
                     }
@@ -772,7 +712,7 @@ fun DetailScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Aucune source pour ce filtre", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Color.White)
                                 Text(
-                                    "Essayez « Tout afficher » (certains vieux films ne précisent pas la langue dans le titre) ou lancez une recherche sur vos trackers privés.",
+                                    "Essayez « Tout afficher » (certains vieux films ne précisent pas la langue dans le titre).",
                                     color = GemioColors.TextSecondary,
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp
@@ -799,17 +739,6 @@ fun DetailScreen(
                 }
             }
         }
-    }
-
-    pendingPrivateConfirmSource?.let { src ->
-        PrivateTrackerConfirmDialog(
-            source = src,
-            onConfirm = {
-                pendingPrivateConfirmSource = null
-                resolveAndPlay(src, bypassPrivateConfirm = true)
-            },
-            onDismiss = { pendingPrivateConfirmSource = null }
-        )
     }
 
     fallbackDialogPlayback?.let { pb ->

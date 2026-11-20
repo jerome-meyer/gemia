@@ -16,15 +16,9 @@ data class ExternalPlayerInfo(
 
 data class AppSettings(
     val torBoxApiKey: String = "",
+    val allDebridApiKey: String = "",
+    val preferredDebrid: DebridProvider = DebridProvider.TORBOX,
     val tmdbApiKey: String = "",
-    val c411ApiKey: String = "",
-    val c411BaseUrl: String = "https://c411.org/api",
-    val c411Enabled: Boolean = false,
-    val tr4kerApiKey: String = "",
-    val tr4kerBaseUrl: String = "https://tr4ker.net/api/torznab",
-    val tr4kerEnabled: Boolean = false,
-    val privateTrackersFallbackOnly: Boolean = true,
-    val confirmBeforePrivateUncached: Boolean = true,
     val traktClientId: String = "",
     val traktClientSecret: String = "",
     val traktAccessToken: String = "",
@@ -38,10 +32,10 @@ data class AppSettings(
     val minResolution: Int = 480
 ) {
     val isTorBoxConfigured: Boolean get() = torBoxApiKey.isNotBlank()
+    val isAllDebridConfigured: Boolean get() = allDebridApiKey.isNotBlank()
+    val hasAnyDebridConfigured: Boolean get() = isTorBoxConfigured || isAllDebridConfigured
     val isTmdbConfigured: Boolean get() = tmdbApiKey.isNotBlank()
     val isTraktConnected: Boolean get() = traktAccessToken.isNotBlank()
-    val hasAnyPrivateTrackerConfigured: Boolean
-        get() = (c411Enabled && c411ApiKey.isNotBlank()) || (tr4kerEnabled && tr4kerApiKey.isNotBlank())
 }
 
 data class TraktDeviceCode(

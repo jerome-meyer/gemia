@@ -6,6 +6,7 @@ import com.gemio.app.domain.engine.StreamParser
 import com.gemio.app.domain.engine.StreamRanker
 import com.gemio.app.domain.model.AppSettings
 import com.gemio.app.domain.model.AudioVariant
+import com.gemio.app.domain.model.ProviderFilter
 import com.gemio.app.domain.model.SourceProvider
 import com.gemio.app.domain.model.StreamFilterMode
 import org.junit.Assert.assertEquals
@@ -48,19 +49,18 @@ class StreamEngineTest {
         val unknown = StreamParser.parseStream(
             id = "3",
             rawTitle = "Old.Classic.Movie.1965.480p.DVDRip.x264 💾 700 MB",
-            provider = SourceProvider.C411_PRIVATE,
-            providerBadge = "C411 (Privé)",
+            provider = SourceProvider.STREMIO_ADDON,
+            providerBadge = "Addon Stremio",
             infoHash = "cccccccccccccccccccccccccccccccccccccccc"
         )
         assertEquals(480, unknown.resolution)
         assertEquals(AudioVariant.UNKNOWN, unknown.audio.variant)
         assertEquals("Non précisé", unknown.audio.formatted())
         assertEquals("Non précisé", unknown.subtitles.formatted())
-        assertFalse(unknown.canDownloadOffline) // Tracker privé : téléchargement hors-ligne bloqué !
     }
 
     @Test
-    fun rankerAdaptsRecommendationToBandwidthAndProtectsPrivateRatio() {
+    fun rankerAdaptsRecommendationToBandwidthAndPrioritizesDebridCache() {
         val remux4k = StreamParser.parseStream(
             id = "remux",
             rawTitle = "Movie.2024.2160p.REMUX.VFF.HEVC 💾 65 GB",
@@ -75,15 +75,15 @@ class StreamEngineTest {
             provider = SourceProvider.TORRENTIO,
             providerBadge = "Torrentio",
             infoHash = "2222222222222222222222222222222222222222"
-        ).copy(isCachedOnTorBox = true)
+        ).copy(isCachedOnAllDebrid = true)
 
-        val privateUncached = StreamParser.parseStream(
-            id = "c411",
+        val uncached = StreamParser.parseStream(
+            id = "uncached",
             rawTitle = "Movie.2024.1080p.BluRay.VFF.x265 💾 4.0 GB",
-            provider = SourceProvider.C411_PRIVATE,
-            providerBadge = "C411 (Privé)",
+            provider = SourceProvider.TORRENTIO,
+            providerBadge = "Torrentio",
             infoHash = "3333333333333333333333333333333333333333"
-        ).copy(isCachedOnTorBox = false)
+        ).copy(isCachedOnTorBox = false, isCachedOnAllDebrid = false)
 
         val mediumWifi = NetworkProfile(
             kind = ConnectionKind.WIFI,
@@ -94,7 +94,7 @@ class StreamEngineTest {
         )
 
         val ranked = StreamRanker.rankAndFilter(
-            rawSources = listOf(privateUncached, remux4k, hd1080),
+            rawSources = listOf(uncached, remux4k, hd1080),
             runtimeMinutes = 120,
             networkProfile = mediumWifi,
             settings = AppSettings(autoQualityByNetwork = true, requireFrOrEnSub = true, minResolution = 480),
@@ -102,21 +102,16 @@ class StreamEngineTest {
         )
 
         assertEquals(3, ranked.size)
-        // Le 1080p fluide Torrentio doit passer devant le 4K Remux trop lourd et devant le privé non caché
         assertEquals("hd1080", ranked.first().id)
         assertTrue(ranked.first().isRecommendedForNetwork)
-        assertEquals("c411", ranked.last().id)
-        assertFalse(ranked.last().canDownloadOffline)
+        assertTrue(ranked.first().isCached)
+        assertEquals("uncached", ranked.last().id)
     }
 
     @Test
     fun rankerEnforcesStrictResultCapsByProviderSelection() {
         val manySources = (1..40).map { i ->
-            val provider = when {
-                i <= 20 -> SourceProvider.TORRENTIO
-                i <= 30 -> SourceProvider.C411_PRIVATE
-                else -> SourceProvider.TR4KER_PRIVATE
-            }
+            val provider = if (i <= 20) SourceProvider.TORRENTIO else SourceProvider.STREMIO_ADDON
             StreamParser.parseStream(
                 id = "src_$i",
                 rawTitle = "Film.2024.1080p.WEB-DL.VFF.x265 $i GB",
@@ -136,14 +131,14 @@ class StreamEngineTest {
         // 1 seule source sélectionnée -> max 10
         val single = StreamRanker.rankAndFilter(
             manySources, 110, wifi, settings, StreamFilterMode.ALL_ELIGIBLE,
-            setOf(com.gemio.app.domain.model.ProviderFilter.TORRENTIO)
+            setOf(ProviderFilter.TORRENTIO)
         )
         assertEquals(10, single.size)
 
         // 2 sources sélectionnées -> max 15
         val two = StreamRanker.rankAndFilter(
             manySources, 110, wifi, settings, StreamFilterMode.ALL_ELIGIBLE,
-            setOf(com.gemio.app.domain.model.ProviderFilter.TORRENTIO, com.gemio.app.domain.model.ProviderFilter.C411)
+            setOf(ProviderFilter.TORRENTIO, ProviderFilter.STREMIO_ADDON)
         )
         assertEquals(15, two.size)
     }
