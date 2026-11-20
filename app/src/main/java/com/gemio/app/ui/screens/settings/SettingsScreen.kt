@@ -1,0 +1,832 @@
+package com.gemio.app.ui.screens.settings
+
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gemio.app.AppContainer
+import com.gemio.app.data.player.ExternalPlayerHelper
+import com.gemio.app.domain.model.AppSettings
+import com.gemio.app.domain.model.ExternalPlayerInfo
+import com.gemio.app.domain.model.PlayerMode
+import com.gemio.app.domain.model.TraktDeviceCode
+import com.gemio.app.ui.theme.ContentSurfaceCard
+import com.gemio.app.ui.theme.GemioColors
+import com.gemio.app.ui.theme.InsetDivider
+import com.gemio.app.ui.theme.LiquidGlassBadge
+import com.gemio.app.ui.theme.LiquidGlassButton
+import com.gemio.app.ui.theme.LiquidGlassChip
+import com.gemio.app.ui.theme.LiquidGlassTextField
+import com.gemio.app.ui.theme.SettingsSectionOverline
+import com.gemio.app.ui.theme.glassPaddingForTv
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Écran Réglages conçu selon Apple HIG (Settings › Inset Grouped Lists) :
+ * - Surfaces groupées propres (#141418) avec en-têtes discrets en petites capitales
+ * - Séparateurs hairline 0.5dp et hiérarchie monochrome sobre
+ * - 100 % des fonctionnalités conservées : TorBox, TMDB, Trakt Device Auth, Addons Stremio,
+ *   c411.org, tr4ker.net, ratio optionnel, boutons directs vers chaque site, lecteur & qualité.
+ */
+@Composable
+fun SettingsScreen(
+    container: AppContainer,
+    isTv: Boolean
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settingsOrNull by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val settings = settingsOrNull ?: AppSettings()
+    val addons by container.settingsRepository.addonsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    var torBoxKey by remember { mutableStateOf("") }
+    var tmdbKey by remember { mutableStateOf("") }
+    var c411Key by remember { mutableStateOf("") }
+    var c411Url by remember { mutableStateOf("https://c411.org/api") }
+    var c411Enabled by remember { mutableStateOf(false) }
+    var tr4kerKey by remember { mutableStateOf("") }
+    var tr4kerUrl by remember { mutableStateOf("https://tr4ker.net/api/torznab") }
+    var tr4kerEnabled by remember { mutableStateOf(false) }
+    var traktClientId by remember { mutableStateOf("") }
+    var traktClientSecret by remember { mutableStateOf("") }
+    var newAddonUrl by remember { mutableStateOf("") }
+
+    var initialized by remember { mutableStateOf(false) }
+    var showSecrets by remember { mutableStateOf(false) }
+
+    var torBoxStatus by remember { mutableStateOf<String?>(null) }
+    var tmdbStatus by remember { mutableStateOf<String?>(null) }
+    var c411Status by remember { mutableStateOf<String?>(null) }
+    var tr4kerStatus by remember { mutableStateOf<String?>(null) }
+    var c411RatioLabel by remember { mutableStateOf<String?>(null) }
+    var tr4kerRatioLabel by remember { mutableStateOf<String?>(null) }
+    var addonStatus by remember { mutableStateOf<String?>(null) }
+    var traktDeviceCode by remember { mutableStateOf<TraktDeviceCode?>(null) }
+    var traktStatus by remember { mutableStateOf<String?>(null) }
+
+    var installedPlayers by remember { mutableStateOf<List<ExternalPlayerInfo>>(emptyList()) }
+
+    LaunchedEffect(Unit) {
+        installedPlayers = withContext(Dispatchers.IO) {
+            ExternalPlayerHelper.getInstalledAndRecommendedPlayers(context).first
+        }
+    }
+
+    LaunchedEffect(settingsOrNull) {
+        val loaded = settingsOrNull ?: return@LaunchedEffect
+        if (!initialized) {
+            torBoxKey = loaded.torBoxApiKey
+            tmdbKey = loaded.tmdbApiKey
+            c411Key = loaded.c411ApiKey
+            c411Url = loaded.c411BaseUrl
+            c411Enabled = loaded.c411Enabled
+            tr4kerKey = loaded.tr4kerApiKey
+            tr4kerUrl = loaded.tr4kerBaseUrl
+            tr4kerEnabled = loaded.tr4kerEnabled
+            traktClientId = loaded.traktClientId
+            traktClientSecret = loaded.traktClientSecret
+            initialized = true
+
+            if (loaded.c411ApiKey.isNotBlank()) {
+                launch {
+                    c411RatioLabel = container.torznabClient
+                        .fetchOptionalRatio(loaded.c411BaseUrl, loaded.c411ApiKey)
+                        ?.formatSummary()
+                        ?.takeIf { it.isNotBlank() }
+                }
+            }
+            if (loaded.tr4kerApiKey.isNotBlank()) {
+                launch {
+                    tr4kerRatioLabel = container.torznabClient
+                        .fetchOptionalRatio(loaded.tr4kerBaseUrl, loaded.tr4kerApiKey)
+                        ?.formatSummary()
+                        ?.takeIf { it.isNotBlank() }
+                }
+            }
+        }
+    }
+
+    val secretTransform = if (showSecrets) VisualTransformation.None else PasswordVisualTransformation('•')
+    val pad = glassPaddingForTv(isTv)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(GemioColors.DeepVoid)
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(
+                start = pad,
+                end = pad,
+                top = if (isTv) 20.dp else 14.dp,
+                bottom = if (isTv) 44.dp else 118.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(22.dp)
+        ) {
+            // En-tête Réglages
+            item(key = "settings_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Réglages",
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.6).sp,
+                            color = Color.White
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Icon(Icons.Rounded.Security, contentDescription = null, tint = GemioColors.EmeraldCache, modifier = Modifier.size(14.dp))
+                            Text("Chiffrement local Android Keystore AES-256", color = GemioColors.TextSecondary, fontSize = 12.sp)
+                        }
+                    }
+                    LiquidGlassButton(
+                        onClick = { showSecrets = !showSecrets },
+                        contentPadding = PaddingValues(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (showSecrets) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = "Afficher ou masquer les clés",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            // 1. TorBox
+            item(key = "section_torbox") {
+                Column {
+                    SettingsSectionOverline("TorBox · Option B souveraine")
+                    ContentSurfaceCard(shape = RoundedCornerShape(18.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Clé API TorBox", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
+                                if (settings.isTorBoxConfigured) LiquidGlassBadge("Sauvegardée", GemioColors.EmeraldCache)
+                            }
+                            Text(
+                                "Communique uniquement avec api.torbox.app (jamais transmise à Torrentio).",
+                                color = GemioColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                            LiquidGlassTextField(
+                                value = torBoxKey,
+                                onValueChange = { torBoxKey = it },
+                                label = "Clé API TorBox",
+                                placeholder = "Collez votre clé API TorBox",
+                                visualTransformation = secretTransform,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OpenSiteButton(
+                                label = "Ouvrir torbox.app (clé API)",
+                                url = "https://torbox.app/settings",
+                                context = context
+                            )
+                            LiquidGlassButton(
+                                onClick = {
+                                    scope.launch {
+                                        container.settingsRepository.saveTorBoxApiKey(torBoxKey)
+                                        torBoxStatus = "Vérification en cours…"
+                                        container.torBoxApi.getUserInfo(torBoxKey)
+                                            .onSuccess { user ->
+                                                torBoxStatus = "✓ Connecté : ${user.email} (Plan ${user.planName})"
+                                            }
+                                            .onFailure { err ->
+                                                torBoxStatus = "Erreur : ${err.message}"
+                                            }
+                                    }
+                                },
+                                primary = true,
+                                accentColor = Color.White,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Sauvegarder & Tester TorBox", color = Color.Black, fontWeight = FontWeight.SemiBold)
+                            }
+                            torBoxStatus?.let {
+                                Text(
+                                    it,
+                                    color = if (it.startsWith("✓")) GemioColors.EmeraldCache else GemioColors.AmberWarn,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. TMDB
+            item(key = "section_tmdb") {
+                Column {
+                    SettingsSectionOverline("Catalogue & Métadonnées")
+                    ContentSurfaceCard(shape = RoundedCornerShape(18.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Clé API TMDB", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
+                                if (settings.isTmdbConfigured) LiquidGlassBadge("Sauvegardée", GemioColors.EmeraldCache)
+                            }
+                            Text(
+                                "Accepte votre clé API v3 ou votre jeton d'accès en lecture v4.",
+                                color = GemioColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                            LiquidGlassTextField(
+                                value = tmdbKey,
+                                onValueChange = { tmdbKey = it },
+                                label = "Clé API TMDB (v3 ou Bearer v4)",
+                                visualTransformation = secretTransform,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OpenSiteButton(
+                                label = "Ouvrir themoviedb.org (clé API)",
+                                url = "https://www.themoviedb.org/settings/api",
+                                context = context
+                            )
+                            LiquidGlassButton(
+                                onClick = {
+                                    scope.launch {
+                                        container.settingsRepository.saveTmdbApiKey(tmdbKey)
+                                        tmdbStatus = "Vérification…"
+                                        container.tmdbApi.testConnection(tmdbKey)
+                                            .onSuccess { tmdbStatus = it }
+                                            .onFailure { tmdbStatus = "Erreur : ${it.message}" }
+                                    }
+                                },
+                                primary = true,
+                                accentColor = Color.White,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Sauvegarder & Tester TMDB", color = Color.Black, fontWeight = FontWeight.SemiBold)
+                            }
+                            tmdbStatus?.let {
+                                Text(
+                                    it,
+                                    color = if (it.contains("✓")) GemioColors.EmeraldCache else GemioColors.RoseDanger,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Trakt
+            item(key = "section_trakt") {
+                Column {
+                    SettingsSectionOverline("Synchronisation Trakt · Optionnel")
+                    ContentSurfaceCard(shape = RoundedCornerShape(18.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Compte Trakt", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = Color.White)
+                                if (settings.isTraktConnected) {
+                                    LiquidGlassBadge("Connecté (${settings.traktUsername.ifBlank { "Trakt" }})", GemioColors.EmeraldCache)
+                                }
+                            }
+                            Text(
+                                "Scrobbling automatique de vos lectures. Connexion par code d'activation (pratique aussi sur Freebox Pop).",
+                                color = GemioColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                            if (settings.isTraktConnected) {
+                                LiquidGlassButton(
+                                    onClick = {
+                                        scope.launch {
+                                            container.settingsRepository.disconnectTrakt()
+                                            traktStatus = "Déconnecté de Trakt"
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Déconnecter Trakt", color = GemioColors.RoseDanger, fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                LiquidGlassTextField(
+                                    value = traktClientId,
+                                    onValueChange = { traktClientId = it },
+                                    label = "Trakt Client ID",
+                                    visualTransformation = secretTransform,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                LiquidGlassTextField(
+                                    value = traktClientSecret,
+                                    onValueChange = { traktClientSecret = it },
+                                    label = "Trakt Client Secret",
+                                    visualTransformation = secretTransform,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OpenSiteButton(
+                                    label = "Ouvrir trakt.tv (applications API)",
+                                    url = "https://trakt.tv/oauth/applications",
+                                    context = context
+                                )
+                                LiquidGlassButton(
+                                    onClick = {
+                                        scope.launch {
+                                            container.settingsRepository.saveTraktClientConfig(traktClientId, traktClientSecret)
+                                            traktStatus = "Génération du code…"
+                                            container.traktApi.requestDeviceCode(traktClientId)
+                                                .onSuccess { code ->
+                                                    traktDeviceCode = code
+                                                    traktStatus = "Ouvrez ${code.verificationUrl} et saisissez : ${code.userCode}"
+                                                    val maxTries = (code.expiresIn / code.interval.coerceAtLeast(5)).coerceAtMost(40)
+                                                    repeat(maxTries) {
+                                                        delay(code.interval.coerceAtLeast(5) * 1000L)
+                                                        val poll = container.traktApi.pollDeviceToken(
+                                                            traktClientId,
+                                                            traktClientSecret,
+                                                            code.deviceCode
+                                                        )
+                                                        val token = poll.getOrNull()
+                                                        if (token != null) {
+                                                            val username = container.traktApi.getUsername(traktClientId, token.accessToken).orEmpty()
+                                                            container.settingsRepository.saveTraktTokens(
+                                                                accessToken = token.accessToken,
+                                                                refreshToken = token.refreshToken,
+                                                                expiresAt = (token.createdAt + token.expiresIn) * 1000L,
+                                                                username = username
+                                                            )
+                                                            traktDeviceCode = null
+                                                            traktStatus = "✓ Connecté à Trakt ($username)"
+                                                            return@launch
+                                                        } else if (poll.isFailure) {
+                                                            traktStatus = "Erreur : ${poll.exceptionOrNull()?.message}"
+                                                            traktDeviceCode = null
+                                                            return@launch
+                                                        }
+                                                    }
+                                                }
+                                                .onFailure { traktStatus = "Erreur : ${it.message}" }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Rounded.Link, contentDescription = null, tint = Color.White)
+                                    Text("Connecter mon compte Trakt", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                }
+                                traktDeviceCode?.let { dc ->
+                                    ContentSurfaceCard(
+                                        containerColor = GemioColors.SurfaceElevated,
+                                        borderColor = GemioColors.AccentBlue,
+                                        contentPadding = PaddingValues(14.dp)
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("Code : ${dc.userCode}", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                            Text("Validez ce code sur ${dc.verificationUrl}", color = GemioColors.TextSecondary, fontSize = 13.sp)
+                                            OpenSiteButton(
+                                                label = "Ouvrir ${dc.verificationUrl}",
+                                                url = dc.verificationUrl,
+                                                context = context
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            traktStatus?.let { Text(it, color = GemioColors.TextSecondary, fontSize = 13.sp) }
+                        }
+                    }
+                }
+            }
+
+            // 4. Addons Stremio
+            item(key = "section_addons") {
+                Column {
+                    SettingsSectionOverline("Addons Stremio · Torrentio & Personnalisés")
+                    ContentSurfaceCard(shape = RoundedCornerShape(18.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                "Torrentio est actif par défaut sans clé TorBox. Ajoutez librement d'autres addons (Comet, MediaFusion, Jackettio…) via leur URL manifest.json.",
+                                color = GemioColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+
+                            addons.forEachIndexed { idx, addon ->
+                                if (idx > 0) InsetDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(addon.name, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                        Text(addon.baseUrl, color = GemioColors.TextMuted, fontSize = 12.sp)
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Switch(
+                                            checked = addon.enabled,
+                                            onCheckedChange = { enabled ->
+                                                scope.launch { container.settingsRepository.toggleAddon(addon.baseUrl, enabled) }
+                                            },
+                                            colors = SwitchDefaults.colors(checkedTrackColor = GemioColors.EmeraldCache)
+                                        )
+                                        if (!addon.isBuiltIn) {
+                                            IconButton(onClick = {
+                                                scope.launch { container.settingsRepository.removeCustomAddon(addon.baseUrl) }
+                                            }) {
+                                                Icon(Icons.Rounded.Delete, contentDescription = "Supprimer", tint = GemioColors.RoseDanger)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            InsetDivider()
+
+                            LiquidGlassTextField(
+                                value = newAddonUrl,
+                                onValueChange = { newAddonUrl = it },
+                                label = "URL d'un addon Stremio",
+                                placeholder = "https://.../manifest.json",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            LiquidGlassButton(
+                                onClick = {
+                                    scope.launch {
+                                        addonStatus = "Validation du manifest…"
+                                        container.stremioAddonClient.fetchManifest(newAddonUrl)
+                                            .onSuccess { entity ->
+                                                container.settingsRepository.addAddon(entity)
+                                                newAddonUrl = ""
+                                                addonStatus = "✓ Addon ajouté : ${entity.name}"
+                                            }
+                                            .onFailure { addonStatus = "Erreur : ${it.message}" }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White)
+                                Text("Ajouter l'addon Stremio", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                            addonStatus?.let { Text(it, color = GemioColors.TextSecondary, fontSize = 13.sp) }
+                        }
+                    }
+                }
+            }
+
+            // 5. Trackers Privés (c411.org & tr4ker.net)
+            item(key = "section_private_trackers") {
+                Column {
+                    SettingsSectionOverline("Trackers privés · Protection ratio")
+                    ContentSurfaceCard(shape = RoundedCornerShape(18.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text(
+                                "Torrentio reste toujours prioritaire. Le téléchargement hors-ligne est bloqué sur ces trackers et TorBox force le seed (seed=2) si le fichier n'est pas en cache.",
+                                color = GemioColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+
+                            SettingToggleRow(
+                                title = "Mode Fallback uniquement",
+                                subtitle = "Interroge C411 / Tr4ker si Torrentio n'a pas de VF en cache (ou sur clic manuel)",
+                                checked = settings.privateTrackersFallbackOnly,
+                                onCheckedChange = { v -> scope.launch { container.settingsRepository.setPrivateFallbackOnly(v) } }
+                            )
+                            InsetDivider()
+                            SettingToggleRow(
+                                title = "Confirmer avant un torrent privé non caché",
+                                subtitle = "Avertit avant tout impact potentiel sur votre ratio",
+                                checked = settings.confirmBeforePrivateUncached,
+                                onCheckedChange = { v -> scope.launch { container.settingsRepository.setConfirmPrivateUncached(v) } }
+                            )
+
+                            InsetDivider()
+
+                            // c411.org
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("c411.org (Torznab)", fontWeight = FontWeight.SemiBold, color = Color.White, fontSize = 16.sp)
+                                c411RatioLabel?.let { LiquidGlassBadge(it, GemioColors.EmeraldCache) }
+                            }
+                            SettingToggleRow(
+                                title = "Activer c411.org",
+                                subtitle = "Endpoint : https://c411.org/api",
+                                checked = c411Enabled,
+                                onCheckedChange = { enabled ->
+                                    c411Enabled = enabled
+                                    scope.launch { container.settingsRepository.saveC411Config(c411Key, c411Url, enabled) }
+                                }
+                            )
+                            LiquidGlassTextField(
+                                value = c411Url,
+                                onValueChange = { c411Url = it },
+                                label = "URL Torznab c411.org",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            LiquidGlassTextField(
+                                value = c411Key,
+                                onValueChange = { c411Key = it },
+                                label = "Clé API c411.org",
+                                visualTransformation = secretTransform,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OpenSiteButton(
+                                label = "Ouvrir c411.org (intégrations / clé API)",
+                                url = "https://c411.org/user/integrations",
+                                context = context
+                            )
+                            LiquidGlassButton(
+                                onClick = {
+                                    scope.launch {
+                                        val autoEnable = c411Enabled || c411Key.isNotBlank()
+                                        c411Enabled = autoEnable
+                                        container.settingsRepository.saveC411Config(c411Key, c411Url, autoEnable)
+                                        c411Status = "Test Torznab (?t=caps)…"
+                                        container.torznabClient.testConnection(c411Url, c411Key)
+                                            .onSuccess { c411Status = it }
+                                            .onFailure { c411Status = "Erreur : ${it.message}" }
+                                        c411RatioLabel = container.torznabClient
+                                            .fetchOptionalRatio(c411Url, c411Key)
+                                            ?.formatSummary()
+                                            ?.takeIf { it.isNotBlank() }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Sauvegarder & Tester c411.org", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                            c411Status?.let { Text(it, color = GemioColors.TextSecondary, fontSize = 13.sp) }
+
+                            InsetDivider()
+
+                            // tr4ker.net
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("tr4ker.net (Torznab)", fontWeight = FontWeight.SemiBold, color = Color.White, fontSize = 16.sp)
+                                tr4kerRatioLabel?.let { LiquidGlassBadge(it, GemioColors.EmeraldCache) }
+                            }
+                            SettingToggleRow(
+                                title = "Activer tr4ker.net",
+                                subtitle = "Endpoint : https://tr4ker.net/api/torznab",
+                                checked = tr4kerEnabled,
+                                onCheckedChange = { enabled ->
+                                    tr4kerEnabled = enabled
+                                    scope.launch { container.settingsRepository.saveTr4kerConfig(tr4kerKey, tr4kerUrl, enabled) }
+                                }
+                            )
+                            LiquidGlassTextField(
+                                value = tr4kerUrl,
+                                onValueChange = { tr4kerUrl = it },
+                                label = "URL Torznab tr4ker.net",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            LiquidGlassTextField(
+                                value = tr4kerKey,
+                                onValueChange = { tr4kerKey = it },
+                                label = "Clé API tr4ker.net",
+                                visualTransformation = secretTransform,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OpenSiteButton(
+                                label = "Ouvrir tr4ker.net",
+                                url = "https://tr4ker.net",
+                                context = context
+                            )
+                            LiquidGlassButton(
+                                onClick = {
+                                    scope.launch {
+                                        val autoEnable = tr4kerEnabled || tr4kerKey.isNotBlank()
+                                        tr4kerEnabled = autoEnable
+                                        container.settingsRepository.saveTr4kerConfig(tr4kerKey, tr4kerUrl, autoEnable)
+                                        tr4kerStatus = "Test Torznab (?t=caps)…"
+                                        container.torznabClient.testConnection(tr4kerUrl, tr4kerKey)
+                                            .onSuccess { tr4kerStatus = it }
+                                            .onFailure { tr4kerStatus = "Erreur : ${it.message}" }
+                                        tr4kerRatioLabel = container.torznabClient
+                                            .fetchOptionalRatio(tr4kerUrl, tr4kerKey)
+                                            ?.formatSummary()
+                                            ?.takeIf { it.isNotBlank() }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Sauvegarder & Tester tr4ker.net", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                            tr4kerStatus?.let { Text(it, color = GemioColors.TextSecondary, fontSize = 13.sp) }
+                        }
+                    }
+                }
+            }
+
+            // 6. Lecteur vidéo & Qualité
+            item(key = "section_playback") {
+                Column {
+                    SettingsSectionOverline("Lecteur vidéo, Langues & Qualité")
+                    ContentSurfaceCard(shape = RoundedCornerShape(18.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Mode de lecture", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+
+                            PlayerMode.entries.forEach { mode ->
+                                val selected = settings.playerMode == mode
+                                ContentSurfaceCard(
+                                    onClick = { scope.launch { container.settingsRepository.setPlayerMode(mode) } },
+                                    containerColor = if (selected) GemioColors.SurfaceElevated else Color(0xFF0E0E12),
+                                    borderColor = if (selected) Color.White else GemioColors.SubtleBorder,
+                                    contentPadding = PaddingValues(13.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(mode.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                            Text(mode.description, color = GemioColors.TextSecondary, fontSize = 12.sp)
+                                        }
+                                        if (selected) {
+                                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color.White)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (settings.playerMode == PlayerMode.EXTERNAL_FIXED) {
+                                Text("Application tierce sélectionnée :", color = GemioColors.TextSecondary, fontSize = 13.sp)
+                                if (installedPlayers.isEmpty()) {
+                                    Text(
+                                        "Aucun lecteur vidéo tiers détecté (nous recommandons VLC, Nova Video Player ou Just Player).",
+                                        color = GemioColors.AmberWarn,
+                                        fontSize = 13.sp
+                                    )
+                                } else {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        installedPlayers.take(5).forEach { p ->
+                                            LiquidGlassChip(
+                                                label = p.displayName,
+                                                selected = settings.externalPlayerPackage == p.packageName,
+                                                onClick = {
+                                                    scope.launch {
+                                                        container.settingsRepository.setExternalPlayerPackage(p.packageName)
+                                                        Toast.makeText(context, "Lecteur défini : ${p.displayName}", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            InsetDivider()
+
+                            SettingToggleRow(
+                                title = "Qualité adaptée au débit internet",
+                                subtitle = "Recommande le meilleur flux fluide selon Wi-Fi / 4G / 5G / Ethernet",
+                                checked = settings.autoQualityByNetwork,
+                                onCheckedChange = { v -> scope.launch { container.settingsRepository.setAutoQualityByNetwork(v) } }
+                            )
+
+                            InsetDivider()
+
+                            SettingToggleRow(
+                                title = "Exiger VF / VFF / VOSTFR / VOSTA minimum",
+                                subtitle = "Priorité : VFF > MULTI > VF > VOSTFR > VOSTA",
+                                checked = settings.requireFrOrEnSub,
+                                onCheckedChange = { v -> scope.launch { container.settingsRepository.setRequireFrOrEnSub(v) } }
+                            )
+
+                            InsetDivider()
+
+                            Text("Qualité minimale autorisée (vieux films / faible débit)", color = GemioColors.TextSecondary, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(480 to "480p (Défaut)", 720 to "720p", 1080 to "1080p").forEach { (res, label) ->
+                                    LiquidGlassChip(
+                                        label = label,
+                                        selected = settings.minResolution == res,
+                                        onClick = { scope.launch { container.settingsRepository.setMinResolution(res) } }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+            Text(subtitle, color = GemioColors.TextSecondary, fontSize = 12.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = GemioColors.EmeraldCache)
+        )
+    }
+}
+
+@Composable
+private fun OpenSiteButton(
+    label: String,
+    url: String,
+    context: Context
+) {
+    LiquidGlassButton(
+        onClick = {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }.onFailure {
+                Toast.makeText(context, "Impossible d'ouvrir $url", Toast.LENGTH_SHORT).show()
+            }
+        },
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+            contentDescription = null,
+            tint = GemioColors.TextSecondary,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
