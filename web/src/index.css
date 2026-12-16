@@ -1,20 +1,25 @@
 @import "tailwindcss";
 
 :root {
-  --bg-void: #06070b;
-  --surface-grouped: #151720;
-  --surface-elevated: #1e212e;
-  --surface-interactive: #282c3b;
+  --bg-void: #0b0b0e;
+  --bg-elevated: #141418;
+  --surface-grouped: #18181e;
+  --surface-elevated: #22222a;
+  --surface-interactive: #2e2e38;
+  --separator: #2f2f37;
   --hairline: rgba(255, 255, 255, 0.12);
+  --brand-crimson: #e50914;
+  --brand-crimson-hover: #f40612;
   --accent-blue: #0a84ff;
   --accent-cyan: #64d2ff;
-  --status-green: #30d158;
-  --status-amber: #ffd60a;
-  --status-red: #ff453a;
+  --status-green: #2ecc71;
+  --status-amber: #f5c518;
+  --status-red: #e50914;
   --label-primary: #ffffff;
-  --label-secondary: rgba(235, 235, 245, 0.76);
-  --label-tertiary: rgba(235, 235, 245, 0.48);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  --label-secondary: rgba(238, 238, 246, 0.72);
+  --label-tertiary: rgba(238, 238, 246, 0.42);
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-optical-sizing: auto;
   color-scheme: dark;
 }
 
@@ -31,118 +36,150 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* iOS 26 Liquid Glass — Regular & Clear materials (emilkowalski/apple-design §12) */
+p {
+  text-wrap: pretty;
+}
+
+.font-cinema-brand {
+  font-family: "Bebas Neue", Impact, sans-serif;
+  letter-spacing: 0.06em;
+}
+
+/* Chiffre géant sculpté style Top 10 Netflix */
+.netflix-rank-glyph {
+  font-family: "Bebas Neue", Impact, sans-serif;
+  font-size: clamp(6.6rem, 11vw, 9.8rem);
+  line-height: 0.82;
+  color: #111116;
+  -webkit-text-stroke: 2.5px rgba(255, 255, 255, 0.5);
+  paint-order: stroke fill;
+  user-select: none;
+  filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.85));
+  transition: -webkit-text-stroke-color 200ms ease, transform 200ms ease;
+}
+
+.group:hover .netflix-rank-glyph {
+  -webkit-text-stroke-color: rgba(229, 9, 20, 0.85);
+}
+
+/* Surfaces & verre sombre cinéma */
 .ios26-glass-regular {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0.04) 40%,
-    rgba(20, 23, 34, 0.72) 100%
+    rgba(30, 30, 38, 0.86) 0%,
+    rgba(18, 18, 23, 0.92) 100%
   );
-  background-color: rgba(20, 23, 34, 0.62);
-  -webkit-backdrop-filter: blur(28px) saturate(185%);
-  backdrop-filter: blur(28px) saturate(185%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-top-color: rgba(255, 255, 255, 0.42);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  backdrop-filter: blur(24px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow:
-    0 18px 40px -10px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    0 20px 44px -12px rgba(0, 0, 0, 0.82),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .ios26-glass-clear {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.22) 0%,
-    rgba(18, 20, 28, 0.34) 100%
-  );
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
-  backdrop-filter: blur(18px) saturate(165%);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-top-color: rgba(255, 255, 255, 0.48);
+  background: rgba(24, 24, 30, 0.64);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
-    0 10px 26px -6px rgba(0, 0, 0, 0.55),
-    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+    0 10px 24px -6px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 .ios26-surface-card {
   background-color: var(--surface-grouped);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-top-color: rgba(255, 255, 255, 0.14);
 }
 
-/* Scroll edge fade sous la barre Liquid Glass flottante (§12) */
 .ios26-scroll-edge-bottom {
   background: linear-gradient(
     180deg,
-    rgba(6, 7, 11, 0) 0%,
-    rgba(6, 7, 11, 0.52) 55%,
-    rgba(6, 7, 11, 0.88) 100%
+    rgba(11, 11, 14, 0) 0%,
+    rgba(11, 11, 14, 0.78) 55%,
+    rgba(11, 11, 14, 0.98) 100%
   );
 }
 
-/* Typographie optique Apple (§15) */
 .type-display {
-  font-size: clamp(1.9rem, 4.6vw, 2.5rem);
-  line-height: 1.08;
-  letter-spacing: -0.03em;
-  font-weight: 700;
+  font-size: clamp(1.9rem, 3.8vw, 3.35rem);
+  line-height: 1.06;
+  letter-spacing: -0.028em;
+  font-weight: 800;
+  text-wrap: balance;
 }
 
 .type-section {
-  font-size: 1.25rem;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
+  font-size: clamp(1.12rem, 1.65vw, 1.38rem);
+  line-height: 1.22;
+  letter-spacing: -0.018em;
   font-weight: 700;
 }
 
 .type-overline {
-  font-size: 0.7rem;
-  line-height: 1.2;
-  letter-spacing: 0.08em;
-  font-weight: 600;
+  font-size: 0.72rem;
+  line-height: 1.25;
+  letter-spacing: 0.07em;
+  font-weight: 700;
   text-transform: uppercase;
-  color: var(--label-tertiary);
+  color: var(--label-secondary);
 }
 
-/* Feedback instantané sur pointer-down (§1 Response — kill latency) */
 .fluid-press {
-  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease;
-}
-.fluid-press:active {
-  transform: scale(0.96);
+  transition:
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    opacity 150ms ease;
 }
 
-/* Hide scrollbars cleanly for horizontal Netflix/Apple TV shelves */
+.fluid-press:active {
+  transform: scale(0.97);
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
 
-.safe-top {
-  padding-top: max(env(safe-area-inset-top, 0px), 14px);
-}
-.safe-bottom {
-  padding-bottom: max(env(safe-area-inset-bottom, 0px), 12px);
-}
-
-/* Accessibilité (§14 Reduced motion & transparency) */
-@media (prefers-reduced-motion: reduce) {
-  .fluid-press,
-  * {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
+@keyframes gemio-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
   }
 }
 
-@media (prefers-reduced-transparency: reduce) {
-  .ios26-glass-regular,
-  .ios26-glass-clear {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-    background: #171923;
-    border-color: rgba(255, 255, 255, 0.25);
+.skeleton-box {
+  background: linear-gradient(
+    90deg,
+    rgba(24, 24, 30, 0.95) 25%,
+    rgba(42, 42, 52, 0.95) 50%,
+    rgba(24, 24, 30, 0.95) 75%
+  );
+  background-size: 200% 100%;
+  animation: gemio-shimmer 1.6s ease-in-out infinite;
+}
+
+@layer utilities {
+  .safe-top {
+    padding-top: max(env(safe-area-inset-top, 0px), 10px);
+  }
+  .safe-bottom {
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), 10px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fluid-press,
+  .skeleton-box,
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
   }
 }

@@ -1,28 +1,40 @@
 package com.gemio.app.ui.screens.search
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,6 +43,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,7 +66,8 @@ import kotlinx.coroutines.delay
 fun SearchScreen(
     container: AppContainer,
     isTv: Boolean,
-    onOpenDetail: (Int, MediaType) -> Unit
+    onOpenDetail: (Int, MediaType) -> Unit,
+    onOpenRecommender: () -> Unit = {}
 ) {
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(initialValue = null)
     var query by remember { mutableStateOf("") }
@@ -63,6 +78,15 @@ fun SearchScreen(
 
     var discoverShelves by remember { mutableStateOf(container.cachedDiscoverShelves) }
     var loadingDiscover by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        if (container.focusSearchOnOpen) {
+            container.focusSearchOnOpen = false
+            delay(120)
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
 
     val pad = glassPaddingForTv(isTv)
 
@@ -159,13 +183,41 @@ fun SearchScreen(
                 modifier = Modifier.padding(horizontal = pad),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "Rechercher",
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.6).sp,
-                    color = Color.White
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Rechercher",
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = (-0.6).sp,
+                        color = Color.White
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(GemioColors.NetflixRed)
+                            .clickable(onClick = onOpenRecommender)
+                            .padding(horizontal = 13.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Casino,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Propose-moi",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
 
                 LiquidGlassTextField(
                     value = query,
@@ -181,7 +233,9 @@ fun SearchScreen(
                             Icon(Icons.Rounded.Search, contentDescription = null, tint = GemioColors.TextSecondary)
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(searchFocusRequester)
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -207,8 +261,40 @@ fun SearchScreen(
                             }
                         }
                         filteredResults.isEmpty() -> {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("Aucun résultat trouvé.", color = GemioColors.TextSecondary, fontSize = 15.sp)
+                            Box(Modifier.fillMaxSize().padding(horizontal = pad), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(GemioColors.SurfaceGrouped)
+                                        .border(BorderStroke(1.dp, Color(0x18FFFFFF)), RoundedCornerShape(18.dp))
+                                        .padding(20.dp)
+                                ) {
+                                    Text(
+                                        text = "Aucun résultat pour « ${query.trim()} »",
+                                        color = Color.White,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Laissez Gemio vous proposer un film, une série ou un animé.",
+                                        color = GemioColors.TextSecondary,
+                                        fontSize = 13.sp
+                                    )
+                                    Button(
+                                        onClick = onOpenRecommender,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = GemioColors.NetflixRed,
+                                            contentColor = Color.White
+                                        ),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Propose-moi un titre", fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
                         }
                         else -> {

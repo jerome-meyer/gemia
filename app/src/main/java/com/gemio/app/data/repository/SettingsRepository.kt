@@ -72,23 +72,23 @@ class SettingsRepository(
         }
     }
 
-    suspend fun saveTorBoxApiKey(key: String) = vault.putSecret(SecureVault.KEY_TORBOX_API, key)
-    suspend fun saveAllDebridApiKey(key: String) = vault.putSecret(SecureVault.KEY_ALLDEBRID_API, key)
+    suspend fun saveTorBoxApiKey(key: String) = vault.putSecret(SecureVault.KEY_TORBOX_API, key.trim())
+    suspend fun saveAllDebridApiKey(key: String) = vault.putSecret(SecureVault.KEY_ALLDEBRID_API, key.trim())
     suspend fun setPreferredDebrid(provider: DebridProvider) =
         vault.putPlain(SecureVault.KEY_PREFERRED_DEBRID, provider.name)
 
-    suspend fun saveTmdbApiKey(key: String) = vault.putSecret(SecureVault.KEY_TMDB_API, key)
+    suspend fun saveTmdbApiKey(key: String) = vault.putSecret(SecureVault.KEY_TMDB_API, key.trim())
 
     suspend fun saveTraktClientConfig(clientId: String, clientSecret: String) {
-        vault.putSecret(SecureVault.KEY_TRAKT_CLIENT_ID, clientId)
-        vault.putSecret(SecureVault.KEY_TRAKT_CLIENT_SECRET, clientSecret)
+        vault.putSecret(SecureVault.KEY_TRAKT_CLIENT_ID, clientId.trim())
+        vault.putSecret(SecureVault.KEY_TRAKT_CLIENT_SECRET, clientSecret.trim())
     }
 
     suspend fun saveTraktTokens(accessToken: String, refreshToken: String, expiresAt: Long, username: String) {
-        vault.putSecret(SecureVault.KEY_TRAKT_ACCESS_TOKEN, accessToken)
-        vault.putSecret(SecureVault.KEY_TRAKT_REFRESH_TOKEN, refreshToken)
+        vault.putSecret(SecureVault.KEY_TRAKT_ACCESS_TOKEN, accessToken.trim())
+        vault.putSecret(SecureVault.KEY_TRAKT_REFRESH_TOKEN, refreshToken.trim())
         vault.putPlain(SecureVault.KEY_TRAKT_EXPIRES_AT, expiresAt)
-        vault.putPlain(SecureVault.KEY_TRAKT_USERNAME, username)
+        vault.putPlain(SecureVault.KEY_TRAKT_USERNAME, username.trim())
     }
 
     suspend fun disconnectTrakt() {

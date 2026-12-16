@@ -7,8 +7,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -83,12 +85,41 @@ class TraktApi(private val client: OkHttpClient) {
                 when (resp.code) {
                     200 -> json.decodeFromString<TraktTokenDto>(resp.body?.string().orEmpty())
                     400 -> null // En attente d'autorisation
+                    429 -> null // Slow down : on attend le prochain intervalle
                     404 -> error("Code appareil invalide")
                     409 -> error("Code déjà utilisé")
                     410 -> error("Code expiré, veuillez recommencer")
                     418 -> error("Autorisation refusée sur Trakt")
                     else -> error("Trakt HTTP ${resp.code}")
                 }
+            }
+        }
+    }
+
+    suspend fun refreshAccessToken(
+        clientId: String,
+        clientSecret: String,
+        refreshToken: String
+    ): Result<TraktTokenDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (clientId.isBlank() || clientSecret.isBlank() || refreshToken.isBlank()) {
+                error("Configuration Trakt incomplète")
+            }
+            val payload = buildJsonObject {
+                put("refresh_token", refreshToken.trim())
+                put("client_id", clientId.trim())
+                put("client_secret", clientSecret.trim())
+                put("redirect_uri", "urn:ietf:wg:oauth:2.0:oob")
+                put("grant_type", "refresh_token")
+            }.toString().toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("https://api.trakt.tv/oauth/token")
+                .header("Content-Type", "application/json")
+                .post(payload)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Trakt HTTP ${resp.code}")
+                json.decodeFromString<TraktTokenDto>(resp.body?.string().orEmpty())
             }
         }
     }
@@ -119,8 +150,8 @@ class TraktApi(private val client: OkHttpClient) {
         season: Int?,
         episode: Int?,
         progressPercent: Float
-    ) = withContext(Dispatchers.IO) {
-        if (clientId.isBlank() || accessToken.isBlank()) return@withContext
+    ): Int = withContext(Dispatchers.IO) {
+        if (clientId.isBlank() || accessToken.isBlank()) return@withContext -1
         val clamped = progressPercent.coerceIn(0f, 100f)
         val payload = if (mediaType == MediaType.MOVIE) {
             """{"movie":{"ids":{"tmdb":$tmdbId}},"progress":$clamped}"""
@@ -136,7 +167,7 @@ class TraktApi(private val client: OkHttpClient) {
                 .header("Authorization", "Bearer ${accessToken.trim()}")
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
-            client.newCall(req).execute().close()
-        }
+            client.newCall(req).execute().use { it.code }
+        }.getOrDefault(-1)
     }
 }

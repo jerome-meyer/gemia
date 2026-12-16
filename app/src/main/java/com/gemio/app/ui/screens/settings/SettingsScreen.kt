@@ -31,6 +31,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +66,7 @@ import com.gemio.app.ui.theme.LiquidGlassTextField
 import com.gemio.app.ui.theme.SettingsSectionOverline
 import com.gemio.app.ui.theme.glassPaddingForTv
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -102,6 +104,11 @@ fun SettingsScreen(
     var addonStatus by remember { mutableStateOf<String?>(null) }
     var traktDeviceCode by remember { mutableStateOf<TraktDeviceCode?>(null) }
     var traktStatus by remember { mutableStateOf<String?>(null) }
+    var traktPollingJob by remember { mutableStateOf<Job?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { traktPollingJob?.cancel() }
+    }
 
     var installedPlayers by remember { mutableStateOf<List<ExternalPlayerInfo>>(emptyList()) }
 
@@ -402,6 +409,7 @@ fun SettingsScreen(
                             if (settings.isTraktConnected) {
                                 LiquidGlassButton(
                                     onClick = {
+                                        traktPollingJob?.cancel()
                                         scope.launch {
                                             container.settingsRepository.disconnectTrakt()
                                             traktStatus = "Déconnecté de Trakt"
@@ -433,24 +441,30 @@ fun SettingsScreen(
                                 )
                                 LiquidGlassButton(
                                     onClick = {
-                                        scope.launch {
-                                            container.settingsRepository.saveTraktClientConfig(traktClientId, traktClientSecret)
+                                        traktPollingJob?.cancel()
+                                        traktPollingJob = scope.launch {
+                                            val cleanId = traktClientId.trim()
+                                            val cleanSecret = traktClientSecret.trim()
+                                            traktClientId = cleanId
+                                            traktClientSecret = cleanSecret
+                                            container.settingsRepository.saveTraktClientConfig(cleanId, cleanSecret)
                                             traktStatus = "Génération du code…"
-                                            container.traktApi.requestDeviceCode(traktClientId)
+                                            container.traktApi.requestDeviceCode(cleanId)
                                                 .onSuccess { code ->
                                                     traktDeviceCode = code
                                                     traktStatus = "Ouvrez ${code.verificationUrl} et saisissez : ${code.userCode}"
-                                                    val maxTries = (code.expiresIn / code.interval.coerceAtLeast(5)).coerceAtMost(40)
-                                                    repeat(maxTries) {
-                                                        delay(code.interval.coerceAtLeast(5) * 1000L)
+                                                    val stepSec = code.interval.coerceAtLeast(5)
+                                                    val maxTries = (code.expiresIn / stepSec).coerceIn(1, 120)
+                                                    for (attempt in 0 until maxTries) {
+                                                        delay(stepSec * 1000L)
                                                         val poll = container.traktApi.pollDeviceToken(
-                                                            traktClientId,
-                                                            traktClientSecret,
+                                                            cleanId,
+                                                            cleanSecret,
                                                             code.deviceCode
                                                         )
                                                         val token = poll.getOrNull()
                                                         if (token != null) {
-                                                            val username = container.traktApi.getUsername(traktClientId, token.accessToken).orEmpty()
+                                                            val username = container.traktApi.getUsername(cleanId, token.accessToken).orEmpty()
                                                             container.settingsRepository.saveTraktTokens(
                                                                 accessToken = token.accessToken,
                                                                 refreshToken = token.refreshToken,
@@ -466,6 +480,8 @@ fun SettingsScreen(
                                                             return@launch
                                                         }
                                                     }
+                                                    traktDeviceCode = null
+                                                    traktStatus = "Code expiré, veuillez recommencer."
                                                 }
                                                 .onFailure { traktStatus = "Erreur : ${it.message}" }
                                         }

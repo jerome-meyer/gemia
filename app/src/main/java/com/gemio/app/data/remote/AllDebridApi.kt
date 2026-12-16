@@ -136,7 +136,7 @@ class AllDebridApi(private val client: OkHttpClient) {
                         cachedSet.add(hash)
                     }
                 }
-            }
+            }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
         }
 
         return cachedSet
@@ -347,9 +347,9 @@ class AllDebridApi(private val client: OkHttpClient) {
         episode: Int? = null
     ): Triple<Int, Int, String> {
         var candidates: List<UnlockedCandidate> = emptyList()
-        repeat(4) { attempt ->
+        for (attempt in 0 until 4) {
             candidates = runCatching { fetchMagnetFiles(apiKey, magnetId) }.getOrDefault(emptyList())
-            if (candidates.isNotEmpty()) return@repeat
+            if (candidates.isNotEmpty()) break
             if (attempt < 3) delay(750)
         }
 
@@ -391,20 +391,43 @@ class AllDebridApi(private val client: OkHttpClient) {
         }
 
         if (season != null && episode != null) {
-            val epPatterns = listOf(
+            val explicitSeasonEpPatterns = listOf(
                 Regex("""S0?${season}[ ._\-]?E0?${episode}\b""", RegexOption.IGNORE_CASE),
                 Regex("""\b${season}x0?${episode}\b""", RegexOption.IGNORE_CASE),
-                Regex("""\bE0?${episode}\b""", RegexOption.IGNORE_CASE),
-                Regex("""(?: - |Episode |Ep\.?\s?)0?${episode}\b""", RegexOption.IGNORE_CASE)
+                Regex("""\bS0?${season}[ ._\-]+(?:-\s*)?0?${episode}\b""", RegexOption.IGNORE_CASE),
+                Regex("""(?:Season\s*0?${season}|${season}(?:st|nd|rd|th)\s+Season)[^\n/]*?(?: - |E|Ep\.?\s?)0?${episode}\b""", RegexOption.IGNORE_CASE)
             )
-            for (pattern in epPatterns) {
+            for (pattern in explicitSeasonEpPatterns) {
                 videoFiles.firstOrNull { pattern.containsMatchIn(it.name) }?.let { return it }
+            }
+
+            val seasonFolderRegex = Regex("""(?:\bS0?${season}\b|Season\s*0?${season}\b)""", RegexOption.IGNORE_CASE)
+            val epOnlyPatterns = listOf(
+                Regex("""\bE0?${episode}\b""", RegexOption.IGNORE_CASE),
+                Regex("""(?: - |Episode |Ep\.?\s?)0?${episode}(?:v\d)?\b""", RegexOption.IGNORE_CASE)
+            )
+            val inSeasonFolder = videoFiles.filter { seasonFolderRegex.containsMatchIn(it.name) }
+            if (inSeasonFolder.isNotEmpty()) {
+                for (pattern in epOnlyPatterns) {
+                    inSeasonFolder.firstOrNull { pattern.containsMatchIn(it.shortName) || pattern.containsMatchIn(it.name) }
+                        ?.let { return it }
+                }
             }
         }
 
         if (preferredFileIdx != null && preferredFileIdx in candidates.indices) {
             val cand = candidates[preferredFileIdx]
             if (cand in videoFiles) return cand
+        }
+
+        if (episode != null) {
+            val epFallbackPatterns = listOf(
+                Regex("""\bE0?${episode}\b""", RegexOption.IGNORE_CASE),
+                Regex("""(?: - |Episode |Ep\.?\s?)0?${episode}(?:v\d)?\b""", RegexOption.IGNORE_CASE)
+            )
+            for (pattern in epFallbackPatterns) {
+                videoFiles.firstOrNull { pattern.containsMatchIn(it.name) }?.let { return it }
+            }
         }
 
         return videoFiles.maxByOrNull { it.sizeBytes }

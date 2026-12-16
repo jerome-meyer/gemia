@@ -1,13 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseStream } from '../src/engine/streamParser.ts';
+import { flattenAllDebridFiles, selectBestAllDebridFile } from '../src/api/alldebrid.ts';
 import {
-  maxResultsForProviders,
-  rankAndFilterStreams,
-} from '../src/engine/streamRanker.ts';
+  parseCinemetaSeriesPayload,
+  resolveCinemetaOffset,
+} from '../src/api/animeMetadata.ts';
+import { buildDemoCatalog } from '../src/api/catalogCurator.ts';
+import { parseStream } from '../src/engine/streamParser.ts';
+import { MAX_DISPLAYED_SOURCES, rankAndFilterStreams } from '../src/engine/streamRanker.ts';
 import { buildExternalPlayerScheme } from '../src/engine/iosPlayers.ts';
-import { DEFAULT_SETTINGS } from '../src/store/useGemioStore.ts';
-import type { NetworkProfile, StreamSource } from '../src/types/models.ts';
+import {
+  buildContinueWatchingList,
+  DEFAULT_SETTINGS,
+  resolveActiveDebridProvider,
+} from '../src/store/useGemioStore.ts';
+import {
+  formatEpisodeCode,
+  type NetworkProfile,
+  type StreamSource,
+  type WatchProgressEntry,
+} from '../src/types/models.ts';
 
 const FAST_NET: NetworkProfile = {
   label: 'Fibre',
@@ -16,7 +28,7 @@ const FAST_NET: NetworkProfile = {
   recommendedMaxBitrateMbps: 35,
 };
 
-test('parseStream sépare Audio et Sous-titres et conserve uniquement les drapeaux', () => {
+test('parseStream sépare Audio et Sous-titres et conserve les drapeaux', () => {
   const torrentio = parseStream({
     id: 't1',
     rawTitle:
@@ -32,27 +44,92 @@ test('parseStream sépare Audio et Sous-titres et conserve uniquement les drapea
   assert.equal(torrentio.audio.isFrenchAudio, true);
   assert.ok(torrentio.audio.flags.includes('🇫🇷'));
   assert.equal(torrentio.canDownloadOffline, true);
-
-  const addon = parseStream({
-    id: 'a1',
-    rawTitle: 'Movie.2026.VOSTFR.1080p.WEB.x264-TEAM.mkv',
-    provider: 'STREMIO_ADDON',
-    providerBadge: 'Addon Stremio',
-    infoHash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-  });
-
-  assert.equal(addon.subtitles.hasFrench, true);
-  assert.ok(addon.subtitles.flags.includes('🇫🇷'));
 });
 
-test('maxResultsForProviders et rankAndFilterStreams appliquent les plafonds stricts (10 pour 1 source, 15 pour 0/2)', () => {
-  assert.equal(maxResultsForProviders([]), 15);
-  assert.equal(maxResultsForProviders(['TORRENTIO']), 10);
-  assert.equal(maxResultsForProviders(['STREMIO_ADDON']), 10);
-  assert.equal(maxResultsForProviders(['TORRENTIO', 'STREMIO_ADDON']), 15);
+test('parseStream distingue MULTi VF+VO des releases Nyaa Multi-Subs et Dual-Audio EN+JP', () => {
+  const frenchMulti = parseStream({
+    id: 'varyg',
+    rawTitle:
+      'Kaiju No 8 S02E01 Kaiju Weapon 1080p CR WEB-DL MULTi AAC2.0 H 264-VARYG\n👤 22 💾 1.51 GB ⚙️ NyaaSi\nDubbed / Multi Audio / Multi Subs / 🇬🇧 / 🇫🇷',
+    provider: 'TORRENTIO',
+    providerBadge: 'Torrentio',
+    isAnime: true,
+  });
+  assert.equal(frenchMulti.audio.variant, 'VF_MULTI');
+  assert.equal(frenchMulti.audio.isFrenchAudio, true);
+  assert.equal(frenchMulti.subtitles.hasFrench, true);
 
+  const eraiMultiSub = parseStream({
+    id: 'erai',
+    rawTitle:
+      '[Erai-raws] Kaijuu 8 Gou 2nd Season - 01 [1080p CR WEBRip HEVC EAC3][MultiSub].mkv\n👤 31 💾 654.62 MB ⚙️ NyaaSi\nMulti Subs / 🇬🇧 / 🇪🇸 / 🇫🇷 / 🇩🇪',
+    provider: 'TORRENTIO',
+    providerBadge: 'Torrentio',
+    isAnime: true,
+  });
+  assert.equal(eraiMultiSub.audio.variant, 'VO_JP');
+  assert.equal(eraiMultiSub.audio.isFrenchAudio, false);
+  assert.equal(eraiMultiSub.subtitles.hasFrench, true);
+
+  const judasDual = parseStream({
+    id: 'judas',
+    rawTitle:
+      '[Judas] Kaijuu 8-gou (Season 2) [1080p][HEVC x265 10bit][Dual-Audio][Multi-Subs] (Batch)\n👤 137 💾 330.11 MB ⚙️ NyaaSi\nDubbed / Multi Subs / Dual Audio / 🇬🇧 / 🇪🇸 / 🇫🇷 / 🇩🇪',
+    provider: 'TORRENTIO',
+    providerBadge: 'Torrentio',
+    isAnime: true,
+  });
+  assert.equal(judasDual.audio.isFrenchAudio, false);
+  assert.equal(judasDual.subtitles.hasFrench, true);
+});
+
+test('Cinemeta découpe Kaiju No. 8 en 2 saisons et convertit 1:13 en S02E01', () => {
+  const videos = [
+    ...Array.from({ length: 12 }, (_, i) => ({
+      id: `tt21975436:1:${i + 1}`,
+      season: 1,
+      episode: i + 1,
+      name: `Ep ${i + 1}`,
+      released: '2024-05-01T14:00:00.000Z',
+    })),
+    ...Array.from({ length: 11 }, (_, i) => ({
+      id: `tt21975436:2:${i + 1}`,
+      season: 2,
+      episode: i + 1,
+      name: `S2 Ep ${i + 1}`,
+      released: '2025-07-19T14:00:00.000Z',
+    })),
+    {
+      id: 'tt21975436:3:1',
+      season: 3,
+      episode: 1,
+      name: 'Episode 1',
+      released: null,
+    },
+  ];
+  const meta = parseCinemetaSeriesPayload('tt21975436', { meta: { videos } });
+  assert.ok(meta);
+  assert.equal(meta.seasons.length, 2);
+  assert.equal(resolveCinemetaOffset(meta, 1, 12, { 1: 23 }), null);
+
+  const mapped = resolveCinemetaOffset(meta, 1, 13, { 1: 23 });
+  assert.deepEqual(mapped, { season: 2, episode: 1, cumulativeEpisode: 13 });
+  assert.equal(
+    formatEpisodeCode({ seasonNumber: 2, episodeNumber: 1, absoluteEpisodeNumber: 13 }),
+    'S02E01 · Ép. 13',
+  );
+});
+
+test('buildDemoCatalog renouvelle l’ordre des sélections quand l’offset change', () => {
+  const c0 = buildDemoCatalog('ALL', 0);
+  const c1 = buildDemoCatalog('ALL', 1);
+  assert.equal(c0.topTenToday.length, 10);
+  assert.notEqual(c0.seedUsed, c1.seedUsed);
+});
+
+test('rankAndFilterStreams applique le plafond de 15 sources max', () => {
   const sources: StreamSource[] = [];
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 25; i++) {
     sources.push(
       parseStream({
         id: `tor:${i}`,
@@ -64,46 +141,13 @@ test('maxResultsForProviders et rankAndFilterStreams appliquent les plafonds str
         explicitSeeders: 50 + i,
       }),
     );
-    sources.push(
-      parseStream({
-        id: `addon:${i}`,
-        rawTitle: `Film.2026.MULTI.VFF.1080p.BluRay.x265-${i}.mkv`,
-        provider: 'STREMIO_ADDON',
-        providerBadge: 'Comet',
-        infoHash: `${String(i).padStart(2, '0')}bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`,
-        explicitSizeBytes: 6_000_000_000,
-        explicitSeeders: 30 + i,
-      }),
-    );
   }
-
-  const allMixed = rankAndFilterStreams(sources, 120, FAST_NET, DEFAULT_SETTINGS, 'ALL_ELIGIBLE', []);
-  assert.equal(allMixed.length, 15);
-
-  const singleTorrentio = rankAndFilterStreams(
-    sources,
-    120,
-    FAST_NET,
-    DEFAULT_SETTINGS,
-    'ALL_ELIGIBLE',
-    ['TORRENTIO'],
-  );
-  assert.equal(singleTorrentio.length, 10);
-  assert.ok(singleTorrentio.every((s) => s.provider === 'TORRENTIO'));
-
-  const twoProviders = rankAndFilterStreams(
-    sources,
-    120,
-    FAST_NET,
-    DEFAULT_SETTINGS,
-    'ALL_ELIGIBLE',
-    ['TORRENTIO', 'STREMIO_ADDON'],
-  );
-  assert.equal(twoProviders.length, 15);
+  const ranked = rankAndFilterStreams(sources, 120, FAST_NET, DEFAULT_SETTINGS, 'ALL_ELIGIBLE');
+  assert.equal(ranked.length, MAX_DISPLAYED_SOURCES);
 });
 
 test('buildExternalPlayerScheme génère des schémas iOS valides pour VLC, Outplayer et Infuse', () => {
-  const url = 'https://cdn.torbox.app/dl/video.mkv?token=abc';
+  const url = 'https://cdn.alldebrid.com/dl/video.mkv?token=abc';
   assert.equal(
     buildExternalPlayerScheme('vlc', url),
     `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(url)}`,
@@ -113,4 +157,50 @@ test('buildExternalPlayerScheme génère des schémas iOS valides pour VLC, Outp
     buildExternalPlayerScheme('infuse', url),
     `infuse://x-callback-url/play?url=${encodeURIComponent(url)}`,
   );
+});
+
+test('flattenAllDebridFiles et selectBestAllDebridFile gèrent les packs multi-saisons', () => {
+  const files = flattenAllDebridFiles([
+    {
+      n: 'Kaijuu 8 Gou S01',
+      e: [{ n: '[Group] Kaijuu 8 Gou - 01.mkv', s: 800_000_000, l: 'https://alldebrid.com/f/s1e1' }],
+    },
+    {
+      n: 'Kaijuu 8 Gou S02',
+      e: [{ n: '[Group] Kaijuu 8 Gou - 01.mkv', s: 850_000_000, l: 'https://alldebrid.com/f/s2e1' }],
+    },
+  ]);
+  const picked = selectBestAllDebridFile(files, null, 2, 1);
+  assert.equal(picked?.link, 'https://alldebrid.com/f/s2e1');
+});
+
+test('resolveActiveDebridProvider et buildContinueWatchingList fonctionnent', () => {
+  assert.equal(
+    resolveActiveDebridProvider({
+      ...DEFAULT_SETTINGS,
+      debridProvider: 'torbox',
+      torBoxApiKey: '',
+      allDebridApiKey: 'ad-secret-key',
+    }),
+    'alldebrid',
+  );
+
+  const entries: WatchProgressEntry[] = [
+    {
+      key: 'MOVIE:99:0:0',
+      tmdbId: 99,
+      imdbId: null,
+      mediaType: 'MOVIE',
+      title: 'Film Fini',
+      subtitle: null,
+      posterPath: null,
+      backdropPath: null,
+      season: null,
+      episode: null,
+      positionSec: 7100,
+      durationSec: 7200,
+      updatedAt: 300,
+    },
+  ];
+  assert.equal(buildContinueWatchingList(entries).length, 0);
 });

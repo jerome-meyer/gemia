@@ -15,6 +15,7 @@ function gemioProxyPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [react(), tailwindcss(), gemioProxyPlugin()],
   server: {
     port: 4173,

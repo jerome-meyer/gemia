@@ -62,11 +62,23 @@ data class EpisodeItem(
     val overview: String,
     val stillPath: String? = null,
     val airDate: String? = null,
-    val runtimeMinutes: Int? = null
+    val runtimeMinutes: Int? = null,
+    val absoluteEpisodeNumber: Int? = null,
+    val tmdbSeasonNumber: Int = seasonNumber,
+    val tmdbEpisodeNumber: Int = episodeNumber
 ) {
     val stillUrl: String?
-        get() = stillPath?.let { "https://image.tmdb.org/t/p/w500$it" }
+        get() = stillPath?.let {
+            if (it.startsWith("http")) it else "https://image.tmdb.org/t/p/w500$it"
+        }
 
     val code: String
         get() = "S%02dE%02d".format(seasonNumber, episodeNumber)
+
+    val cardCode: String
+        get() = if (absoluteEpisodeNumber != null && absoluteEpisodeNumber != episodeNumber) {
+            "$code · Ép. $absoluteEpisodeNumber"
+        } else {
+            code
+        }
 }

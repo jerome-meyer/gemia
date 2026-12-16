@@ -5,36 +5,47 @@ import type {
   SubtitleTrackInfo,
 } from '../types/models.ts';
 
-const sizeRegex = /(\d+(?:[.,]\d+)?)\s*(GB|Go|GiB|MB|Mo|MiB|TB|To)/i;
+const sizeRegex = /(\d+(?:[.,]\d+)?)\s*(GiB|GB|Go|MiB|MB|Mo|TiB|TB|To)\b/i;
 const seedersRegex = /(?:👤|👥|S:|Seeds?:?)\s*(\d+)/i;
 
 const vffRegex = /\b(VFF|TRUEFRENCH|TRUE\.?FRENCH|VF2|VFI)\b/i;
 const vfqRegex = /\b(VFQ|QUEBEC|CANADIAN\s*FRENCH)\b/i;
-const multiRegex = /\b(MULTI|DUAL[\s.\-_]?AUDIO)\b/i;
+const multiRegex =
+  /(?:^|(?<=[^A-Za-z0-9]))(?:MULTI[\s.\-_]?AUDIO|MULTIDUB|MULTI(?![\s.\-_]*SUBS?(?:$|[^A-Za-z0-9])))(?:$|(?=[^A-Za-z0-9]))/i;
+const multiAudioExplicitRegex =
+  /(?:^|(?<=[^A-Za-z0-9]))(?:MULTI[\s.\-_]?AUDIO|MULTIDUB)(?:$|(?=[^A-Za-z0-9]))/i;
+const mixedCaseMultiRegex =
+  /(?:^|(?<=[^A-Za-z0-9]))MULTi(?![\s.\-_]*Subs?)(?:$|(?=[^A-Za-z0-9]))/;
 const frenchAudioRegex = /\b(FRENCH|FRANCAIS|FRANÇAIS|VF|VOF|AD\.?FR)\b/i;
 const englishAudioRegex = /\b(ENGLISH|ENG|VOA|VO)\b/i;
 const japaneseAudioRegex = /\b(JAPANESE|JAP|JPN)\b/i;
 
+const multiAudioFrFlagRegex = /Multi\s*Audio[^\n]*🇫🇷/i;
+const multiSubsFrFlagRegex = /(?:Multi|Multiple)\s*Subs?\s*\/[^\n]*🇫🇷/i;
+const multiSubsEnFlagRegex = /(?:Multi|Multiple)\s*Subs?\s*\/[^\n]*(?:🇬🇧|🇺🇸)/i;
+const dualAudioMultiFlagsWithEnRegex =
+  /Dual\s*Audio\s*\/\s*(?:🇬🇧|🇺🇸)(?:\s*\/\s*[^\n/]+){2,}/i;
+
 const vostfrRegex = /\b(VOSTFR|SUBFRENCH|SUB\.?FR|FRENCH[\s.\-_]?SUBS?|STFR|VFSTFR)\b/i;
 const vostaRegex =
-  /\b(VOSTA|ENG[\s.\-_]?SUBS?|EN[\s.\-_]?SUBS?|ENGLISH[\s.\-_]?SUBS?|SUBENG|MULTISUB|MULTI[\s.\-_]?SUBS?)\b/i;
-const multiSubRegex = /\b(MULTISUB|MULTI[\s.\-_]?SUBS?|SUBS)\b/i;
+  /\b(VOSTA|ENG[\s.\-_]?SUBS?|EN[\s.\-_]?SUBS?|ENGLISH[\s.\-_]?SUBS?|SUBENG|MULTISUB|MULTI[\s.\-_]?SUBS?|MULTIPLE[\s.\-_]?SUBS?|MSUBS?)\b/i;
+const multiSubRegex = /\b(MULTISUB|MULTI[\s.\-_]?SUBS?|MULTIPLE[\s.\-_]?SUBS?|MSUBS?|SUBS)\b/i;
 
 const res2160Regex = /\b(2160p|4K|UHD)\b/i;
 const res1080Regex = /\b(1080p|1080i|FHD)\b/i;
-const res720Regex = /\b(720p|HD)\b/i;
+const res720Regex = /\b720p\b|(?<!DTS[\s.\-_])\bHD\b/i;
 const res480Regex = /\b(480p|576p|DVDRip|BDRip|SD)\b/i;
 const camRegex = /\b(CAM|HDCAM|TS|TELESYNC|TC|TELECINE|WORKPRINT|SCREENER|SCR)\b/i;
 
 const dvRegex = /\b(DoVi|DV|Dolby[\s.\-_]?Vision)\b/i;
-const hdr10PlusRegex = /\b(HDR10\+|HDR10Plus)\b/i;
+const hdr10PlusRegex = /\bHDR10(?:\+|Plus\b)/i;
 const hdrRegex = /\b(HDR10|HDR)\b/i;
 const hevcRegex = /\b(HEVC|H\.?265|x265)\b/i;
 const av1Regex = /\b(AV1)\b/i;
 const x264Regex = /\b(AVC|H\.?264|x264)\b/i;
 
 const audioCodecRegex =
-  /\b(Atmos|TrueHD|DTS[\s.\-_]?HD[\s.\-_]?MA|DTS[\s.\-_]?X|DTS|EAC3|E-AC-3|DDP5\.1|DDP|DD\+|AC3|DD5\.1|FLAC|AAC|Opus)\b/i;
+  /\b(Atmos|TrueHD|DTS[\s.\-_]?HD[\s.\-_]?MA|DTS[\s.\-_]?X|DTS|EAC3|E-AC-3|DDP5\.1|DDP|DD\+|AC3|DD5\.1|FLAC|AAC|Opus)(?!\w)/i;
 const releaseTypeRegex = /\b(REMUX|BluRay|Blu-Ray|BDRemux|WEB-DL|WEBDL|WEBRip|HDTV|DVDRip)\b/i;
 
 export function parseResolution(text: string): number {
@@ -60,7 +71,7 @@ export function parseSizeBytes(text: string): number {
   const num = Number.parseFloat(m[1].replace(',', '.'));
   if (!Number.isFinite(num)) return 0;
   const unit = m[2].toUpperCase();
-  if (unit === 'TB' || unit === 'TO') return Math.round(num * 1_099_511_627_776);
+  if (unit === 'TIB' || unit === 'TB' || unit === 'TO') return Math.round(num * 1_099_511_627_776);
   if (unit === 'GB' || unit === 'GO' || unit === 'GIB') return Math.round(num * 1_073_741_824);
   if (unit === 'MB' || unit === 'MO' || unit === 'MIB') return Math.round(num * 1_048_576);
   return Math.round(num);
@@ -79,6 +90,16 @@ export function parseAudio(text: string, isAnime = false): AudioTrackInfo {
   const hasJpFlag = text.includes('🇯🇵');
   const isVostfr = vostfrRegex.test(text);
   const isMulti = multiRegex.test(text);
+
+  const isFrFlagFromSubsOnly =
+    hasFrFlag &&
+    !multiAudioFrFlagRegex.test(text) &&
+    (multiSubsFrFlagRegex.test(text) || dualAudioMultiFlagsWithEnRegex.test(text));
+  const hasFrAudioFlag = hasFrFlag && !isFrFlagFromSubsOnly;
+
+  const isEnFlagFromSubsOnly =
+    hasEnFlag && !dualAudioMultiFlagsWithEnRegex.test(text) && multiSubsEnFlagRegex.test(text);
+  const hasEnAudioFlag = hasEnFlag && !isEnFlagFromSubsOnly;
 
   if (vffRegex.test(text)) {
     const flags = ['🇫🇷'];
@@ -103,7 +124,14 @@ export function parseAudio(text: string, isAnime = false): AudioTrackInfo {
       isFrenchAudio: true,
     };
   }
-  if (isMulti && (hasFrFlag || frenchAudioRegex.test(text) || !hasEnFlag)) {
+  if (
+    isMulti &&
+    (hasFrAudioFlag ||
+      frenchAudioRegex.test(text) ||
+      !hasEnAudioFlag ||
+      multiAudioExplicitRegex.test(text) ||
+      mixedCaseMultiRegex.test(text))
+  ) {
     return {
       variant: 'VF_MULTI',
       priority: 92,
@@ -113,7 +141,7 @@ export function parseAudio(text: string, isAnime = false): AudioTrackInfo {
       isFrenchAudio: true,
     };
   }
-  if (!isVostfr && (frenchAudioRegex.test(text) || hasFrFlag)) {
+  if (!isVostfr && (frenchAudioRegex.test(text) || hasFrAudioFlag)) {
     return {
       variant: 'VF',
       priority: 88,
@@ -123,7 +151,14 @@ export function parseAudio(text: string, isAnime = false): AudioTrackInfo {
       isFrenchAudio: true,
     };
   }
-  if (isAnime && (hasJpFlag || japaneseAudioRegex.test(text) || isVostfr)) {
+  if (
+    isAnime &&
+    (hasJpFlag ||
+      japaneseAudioRegex.test(text) ||
+      isVostfr ||
+      isFrFlagFromSubsOnly ||
+      multiSubRegex.test(text))
+  ) {
     return {
       variant: 'VO_JP',
       priority: 50,
@@ -133,7 +168,7 @@ export function parseAudio(text: string, isAnime = false): AudioTrackInfo {
       isFrenchAudio: false,
     };
   }
-  if (hasEnFlag || englishAudioRegex.test(text)) {
+  if (hasEnAudioFlag || englishAudioRegex.test(text)) {
     return {
       variant: 'VO_EN',
       priority: 48,
@@ -218,9 +253,10 @@ export interface ParseStreamParams {
   providerBadge: string;
   infoHash?: string | null;
   magnetUrl?: string | null;
-  torrentFileUrl?: string | null;
   directStreamUrl?: string | null;
   fileIdx?: number | null;
+  resolvedSeason?: number | null;
+  resolvedEpisode?: number | null;
   explicitSizeBytes?: number;
   explicitSeeders?: number;
   isAnime?: boolean;
@@ -264,9 +300,10 @@ export function parseStream(params: ParseStreamParams): StreamSource {
     canDownloadOffline: true,
     infoHash: params.infoHash?.toLowerCase().trim() ?? null,
     magnetUrl: params.magnetUrl ?? null,
-    torrentFileUrl: params.torrentFileUrl ?? null,
     directStreamUrl: params.directStreamUrl ?? null,
     fileIdx: params.fileIdx ?? null,
+    resolvedSeason: params.resolvedSeason ?? null,
+    resolvedEpisode: params.resolvedEpisode ?? null,
     resolution,
     resolutionLabel: resolutionLabel(resolution),
     hdrTag,
@@ -277,8 +314,7 @@ export function parseStream(params: ParseStreamParams): StreamSource {
     seeders,
     audio,
     subtitles,
-    isCachedOnTorBox: false,
-    isCachedOnAllDebrid: false,
+    isCachedOnDebrid: false,
     isRecommendedForNetwork: false,
     estimatedBitrateMbps: null,
     score: 0,

@@ -27,10 +27,12 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +86,7 @@ fun LibraryScreen(
     var loadingCloud by remember { mutableStateOf(false) }
     var cloudError by remember { mutableStateOf<String?>(null) }
     var fallbackItem by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingDeleteTorrent by remember { mutableStateOf<TorBoxTorrent?>(null) }
 
     val pad = glassPaddingForTv(isTv)
 
@@ -304,16 +307,7 @@ fun LibraryScreen(
                                                 }
                                             }
                                             LiquidGlassButton(
-                                                onClick = {
-                                                    scope.launch {
-                                                        if (torrent.debridProvider == DebridProvider.ALLDEBRID) {
-                                                            container.allDebridApi.deleteMagnet(settings?.allDebridApiKey.orEmpty(), torrent.id)
-                                                        } else {
-                                                            container.torBoxApi.deleteTorrent(settings?.torBoxApiKey.orEmpty(), torrent.id)
-                                                        }
-                                                        refreshCloud()
-                                                    }
-                                                },
+                                                onClick = { pendingDeleteTorrent = torrent },
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                                             ) {
                                                 Icon(Icons.Rounded.Delete, contentDescription = "Supprimer", tint = GemioColors.RoseDanger, modifier = Modifier.size(19.dp))
@@ -412,6 +406,51 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
+
+        pendingDeleteTorrent?.let { target ->
+            AlertDialog(
+                onDismissRequest = { pendingDeleteTorrent = null },
+                containerColor = GemioColors.SurfaceElevated,
+                titleContentColor = Color.White,
+                textContentColor = GemioColors.TextSecondary,
+                title = {
+                    Text(
+                        text = "Supprimer du cloud ${target.debridProvider.displayName} ?",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp
+                    )
+                },
+                text = {
+                    Text(
+                        text = "« ${target.name} » sera retiré de votre espace ${target.debridProvider.displayName}.",
+                        fontSize = 14.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val toDelete = target
+                            pendingDeleteTorrent = null
+                            scope.launch {
+                                if (toDelete.debridProvider == DebridProvider.ALLDEBRID) {
+                                    container.allDebridApi.deleteMagnet(settings?.allDebridApiKey.orEmpty(), toDelete.id)
+                                } else {
+                                    container.torBoxApi.deleteTorrent(settings?.torBoxApiKey.orEmpty(), toDelete.id)
+                                }
+                                refreshCloud()
+                            }
+                        }
+                    ) {
+                        Text("Supprimer", color = GemioColors.RoseDanger, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteTorrent = null }) {
+                        Text("Annuler", color = Color.White)
+                    }
+                }
+            )
         }
     }
 

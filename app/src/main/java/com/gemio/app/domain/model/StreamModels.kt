@@ -66,6 +66,8 @@ data class StreamSource(
     val torrentFileUrl: String? = null,
     val directStreamUrl: String? = null,
     val fileIdx: Int? = null,
+    val resolvedSeason: Int? = null,
+    val resolvedEpisode: Int? = null,
     val resolution: Int, // 2160, 1080, 720, 480, 0
     val hdrTag: String? = null, // DV, HDR10+, HDR10
     val videoCodec: String? = null, // HEVC, AV1, x264

@@ -1,10 +1,16 @@
 package com.gemio.app.data.repository
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.Environment
+import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -12,7 +18,9 @@ import com.gemio.app.GemioApp
 import com.gemio.app.core.database.DownloadDao
 import com.gemio.app.core.database.DownloadEntity
 import com.gemio.app.domain.model.ResolvedPlayback
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
@@ -93,7 +101,32 @@ class OfflineDownloadWorker(
         const val KEY_ID = "download_id"
         const val KEY_URL = "stream_url"
         const val KEY_FILE_PATH = "file_path"
+        private const val CHANNEL_ID = "gemio_downloads"
     }
+
+    private fun buildForegroundInfo(progressPercent: Int): ForegroundInfo {
+        val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Téléchargements", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Téléchargement Gemio")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, progressPercent.coerceIn(0, 100), progressPercent < 0)
+            .build()
+        val notifId = (inputData.getString(KEY_ID) ?: id.toString()).hashCode()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(notifId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(notifId, notification)
+        }
+    }
+
+    override suspend fun getForegroundInfo(): ForegroundInfo = buildForegroundInfo(-1)
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val id = inputData.getString(KEY_ID) ?: return@withContext Result.failure()
@@ -103,8 +136,10 @@ class OfflineDownloadWorker(
         val container = (applicationContext as GemioApp).container
         val dao = container.database.downloadDao()
         val client = container.streamingOkHttpClient
+        val outFile = File(path)
 
         try {
+            runCatching { setForeground(buildForegroundInfo(-1)) }
             dao.updateProgress(id, 0L, 0L, "DOWNLOADING")
             val req = Request.Builder().url(url).get().build()
             client.newCall(req).execute().use { resp ->
@@ -117,7 +152,6 @@ class OfflineDownloadWorker(
                     return@withContext Result.failure()
                 }
                 val total = body.contentLength().coerceAtLeast(0L)
-                val outFile = File(path)
                 var downloaded = 0L
                 var lastUpdate = 0L
 
@@ -138,6 +172,8 @@ class OfflineDownloadWorker(
                             if (now - lastUpdate > 650) {
                                 lastUpdate = now
                                 dao.updateProgress(id, downloaded, total, "DOWNLOADING")
+                                val pct = if (total > 0L) ((downloaded * 100L) / total).toInt() else -1
+                                runCatching { setForeground(buildForegroundInfo(pct)) }
                             }
                         }
                     }
@@ -146,7 +182,11 @@ class OfflineDownloadWorker(
             }
             Result.success()
         } catch (e: Exception) {
-            dao.updateProgress(id, 0L, 0L, "FAILED", e.message ?: "Erreur réseau")
+            runCatching { outFile.delete() }
+            withContext(NonCancellable) {
+                dao.updateProgress(id, 0L, 0L, "FAILED", e.message ?: "Erreur réseau")
+            }
+            if (e is CancellationException) throw e
             Result.failure()
         }
     }

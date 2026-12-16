@@ -1,7 +1,10 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CatalogCategory } from './api/catalogCurator.ts';
 import { FallbackPlayerSheet } from './components/FallbackPlayerSheet.tsx';
-import { LiquidGlassNav, type NavTab } from './components/LiquidGlassNav.tsx';
+import type { NavTab } from './components/LiquidGlassNav.tsx';
 import { NativeVideoModal } from './components/NativeVideoModal.tsx';
+import { NetflixHeader } from './components/NetflixHeader.tsx';
+import { RecommendModal } from './components/RecommendModal.tsx';
 import { DEMO_DETAIL, DEMO_MOVIES, DEMO_PLAYBACK } from './data/demoData.ts';
 import { DetailScreen } from './screens/DetailScreen.tsx';
 import { HomeScreen } from './screens/HomeScreen.tsx';
@@ -16,6 +19,18 @@ interface ActivePlaybackContext {
   detail: MediaDetail | null;
   season: number | null;
   episode: number | null;
+}
+
+export interface SelectedMediaTarget {
+  item: MediaItem;
+  initialSeason?: number | null;
+  initialEpisode?: number | null;
+}
+
+interface HistoryRouteState {
+  tab: NavTab;
+  category: CatalogCategory;
+  selected: SelectedMediaTarget | null;
 }
 
 function getPreviewParam(): string | null {
@@ -37,9 +52,12 @@ export function App() {
     if (preview === 'settings') return 'settings';
     return 'home';
   });
+  const [activeCategory, setActiveCategory] = useState<CatalogCategory>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [recommenderOpen, setRecommenderOpen] = useState(() => preview === 'recommend');
 
-  const [selectedMedia, setSelectedMedia] = useState<MediaItem | null>(() =>
-    preview === 'detail' || preview === 'sheet' ? DEMO_MOVIES[0] : null,
+  const [selectedTarget, setSelectedTarget] = useState<SelectedMediaTarget | null>(() =>
+    preview === 'detail' || preview === 'sheet' ? { item: DEMO_MOVIES[0] } : null,
   );
 
   const [searchShelvesCache, setSearchShelvesCache] = useState<DiscoveryShelf[] | null>(null);
@@ -51,66 +69,183 @@ export function App() {
       : null,
   );
 
-  const handleSelectTab = useCallback((tab: NavTab) => {
-    setSelectedMedia(null);
-    setActiveTab(tab);
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  const savedScrollRef = useRef<number>(0);
+
+  useEffect(() => {
+    const initialState: HistoryRouteState = {
+      tab: activeTab,
+      category: activeCategory,
+      selected: selectedTarget,
+    };
+    try {
+      window.history.replaceState(initialState, '');
+    } catch {
+      // Ignorer dans les environnements restreints
+    }
+
+    const onPopState = (event: PopStateEvent) => {
+      const state = event.state as HistoryRouteState | null;
+      if (state) {
+        setActiveTab(state.tab);
+        if (state.category) setActiveCategory(state.category);
+        setSelectedTarget(state.selected);
+        if (!state.selected) {
+          requestAnimationFrame(() => {
+            window.scrollTo({ top: savedScrollRef.current, behavior: 'instant' as ScrollBehavior });
+          });
+        }
+      } else {
+        setSelectedTarget(null);
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const pushHistory = useCallback(
+    (tab: NavTab, category: CatalogCategory, selected: SelectedMediaTarget | null) => {
+      try {
+        const state: HistoryRouteState = { tab, category, selected };
+        window.history.pushState(state, '');
+      } catch {
+        // Non-bloquant
+      }
+    },
+    [],
+  );
+
+  const handleSelectTab = useCallback(
+    (tab: NavTab) => {
+      const changed = tab !== activeTab || selectedTarget !== null;
+      setSelectedTarget(null);
+      setActiveTab(tab);
+      if (tab !== 'search' && searchQuery) {
+        setSearchQuery('');
+      }
+      savedScrollRef.current = 0;
+      if (changed) {
+        pushHistory(tab, activeCategory, null);
+      }
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    },
+    [activeCategory, activeTab, pushHistory, searchQuery, selectedTarget],
+  );
+
+  const handleSelectCategory = useCallback(
+    (category: CatalogCategory) => {
+      const changed = activeTab !== 'home' || category !== activeCategory || selectedTarget !== null;
+      setSelectedTarget(null);
+      setActiveTab('home');
+      setActiveCategory(category);
+      if (searchQuery) setSearchQuery('');
+      savedScrollRef.current = 0;
+      if (changed) {
+        pushHistory('home', category, null);
+      }
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    },
+    [activeCategory, activeTab, pushHistory, searchQuery, selectedTarget],
+  );
+
+  const handleOpenMedia = useCallback(
+    (item: MediaItem, initialSeason?: number | null, initialEpisode?: number | null) => {
+      savedScrollRef.current = window.scrollY;
+      const target: SelectedMediaTarget = { item, initialSeason, initialEpisode };
+      setSelectedTarget(target);
+      pushHistory(activeTab, activeCategory, target);
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    },
+    [activeCategory, activeTab, pushHistory],
+  );
+
+  const handleBackFromDetail = useCallback(() => {
+    setSelectedTarget(null);
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: savedScrollRef.current, behavior: 'instant' as ScrollBehavior });
+    });
   }, []);
 
   const findInitialPosition = useCallback(
     (detail: MediaDetail | null, season: number | null, episode: number | null) => {
       if (!detail) return 0;
       const key = `${detail.item.mediaType}:${detail.item.id}:${season ?? 0}:${episode ?? 0}`;
-      return store.progress.find((p) => p.key === key)?.positionSec ?? 0;
+      const entry = store.progress.find((p) => p.key === key);
+      if (!entry) return 0;
+      if (
+        entry.durationSec > 0 &&
+        (entry.positionSec / entry.durationSec >= 0.95 ||
+          entry.durationSec - entry.positionSec < 30)
+      ) {
+        return 0;
+      }
+      return entry.positionSec;
     },
     [store.progress],
   );
 
-  return (
-    <div className="min-h-dvh bg-[#06070b] text-white">
-      <LiquidGlassNav activeTab={activeTab} onSelectTab={handleSelectTab} />
+  const watchedKeys = useMemo(
+    () => new Set(store.progress.map((p) => `${p.mediaType}:${p.tmdbId}`)),
+    [store.progress],
+  );
 
-      <main className="md:pl-[248px]">
-        {selectedMedia ? (
-          <DetailScreen
-            media={selectedMedia}
-            settings={store.settings}
-            addons={store.addons}
-            isFavorite={store.isFavorite(selectedMedia.id, selectedMedia.mediaType)}
-            onToggleFavorite={store.toggleFavorite}
-            onBack={() => setSelectedMedia(null)}
-            onStartNativePlayback={(playback, detail, season, episode) =>
-              setNativePlayback({ playback, detail, season, episode })
-            }
-            onOpenFallbackSheet={(playback, detail, season, episode) =>
-              setFallbackPlayback({ playback, detail, season, episode })
-            }
-            demoMode={demoMode}
-          />
-        ) : activeTab === 'home' ? (
+  const isFullyConfigured = Boolean(
+    store.settings.tmdbApiKey.trim() &&
+      (store.settings.torBoxApiKey.trim() || store.settings.allDebridApiKey.trim()),
+  );
+
+  return (
+    <div className="min-h-dvh bg-[#0b0b0e] text-white">
+      {!selectedTarget && (
+        <NetflixHeader
+          activeTab={activeTab}
+          activeCategory={activeCategory}
+          searchQuery={searchQuery}
+          isConfigured={isFullyConfigured}
+          hideMobileBottomBar={Boolean(selectedTarget)}
+          onSelectCategory={handleSelectCategory}
+          onSelectTab={handleSelectTab}
+          onSearchQueryChange={setSearchQuery}
+          onOpenRecommender={() => setRecommenderOpen(true)}
+        />
+      )}
+
+      <main>
+        <div className={selectedTarget || activeTab !== 'home' ? 'hidden' : 'block'}>
           <HomeScreen
             settings={store.settings}
-            progress={store.progress}
+            category={activeCategory}
+            continueWatching={store.continueWatching}
             isFavorite={store.isFavorite}
             onToggleFavorite={store.toggleFavorite}
-            onSelectMedia={setSelectedMedia}
+            onSelectMedia={handleOpenMedia}
+            onOpenRecommender={() => setRecommenderOpen(true)}
             onOpenSettings={() => handleSelectTab('settings')}
             demoMode={demoMode}
           />
-        ) : activeTab === 'search' ? (
+        </div>
+
+        <div className={selectedTarget || activeTab !== 'search' ? 'hidden' : 'block'}>
           <SearchScreen
+            query={searchQuery}
+            onQueryChange={setSearchQuery}
             settings={store.settings}
             shelvesCache={searchShelvesCache}
             onSaveShelvesCache={setSearchShelvesCache}
-            onSelectMedia={setSelectedMedia}
+            onSelectMedia={handleOpenMedia}
+            onOpenRecommender={() => setRecommenderOpen(true)}
             demoMode={demoMode}
           />
-        ) : activeTab === 'library' ? (
+        </div>
+
+        {!selectedTarget && activeTab === 'library' && (
           <LibraryScreen
             settings={store.settings}
             favorites={store.favorites}
-            progress={store.progress}
-            onSelectMedia={setSelectedMedia}
+            progress={store.continueWatching}
+            onSelectMedia={handleOpenMedia}
+            onRemoveProgress={store.removeProgress}
             onPlayCloudStream={(playback) =>
               setNativePlayback({ playback, detail: null, season: null, episode: null })
             }
@@ -118,7 +253,9 @@ export function App() {
               setFallbackPlayback({ playback, detail: null, season: null, episode: null })
             }
           />
-        ) : (
+        )}
+
+        {!selectedTarget && activeTab === 'settings' && (
           <SettingsScreen
             settings={store.settings}
             onUpdateSettings={store.updateSettings}
@@ -129,7 +266,41 @@ export function App() {
             demoMode={demoMode}
           />
         )}
+
+        {selectedTarget && (
+          <DetailScreen
+            key={`${selectedTarget.item.mediaType}:${selectedTarget.item.id}`}
+            media={selectedTarget.item}
+            initialSeason={selectedTarget.initialSeason ?? null}
+            initialEpisode={selectedTarget.initialEpisode ?? null}
+            progress={store.progress}
+            settings={store.settings}
+            addons={store.addons}
+            isFavorite={store.isFavorite(selectedTarget.item.id, selectedTarget.item.mediaType)}
+            onToggleFavorite={store.toggleFavorite}
+            onBack={handleBackFromDetail}
+            onStartNativePlayback={(playback, detail, season, episode) =>
+              setNativePlayback({ playback, detail, season, episode })
+            }
+            onOpenFallbackSheet={(playback, detail, season, episode) =>
+              setFallbackPlayback({ playback, detail, season, episode })
+            }
+            demoMode={demoMode}
+          />
+        )}
       </main>
+
+      <RecommendModal
+        open={recommenderOpen}
+        tmdbApiKey={store.settings.tmdbApiKey}
+        demoMode={demoMode}
+        watchedKeys={watchedKeys}
+        isFavorite={store.isFavorite}
+        onToggleFavorite={store.toggleFavorite}
+        onSelectMedia={(item) => handleOpenMedia(item)}
+        onOpenSettings={() => handleSelectTab('settings')}
+        onClose={() => setRecommenderOpen(false)}
+      />
 
       <NativeVideoModal
         playback={nativePlayback?.playback ?? null}
@@ -142,8 +313,15 @@ export function App() {
           nativePlayback?.episode ?? null,
         )}
         settings={store.settings}
+        pausedByOverlay={Boolean(fallbackPlayback)}
         onClose={() => setNativePlayback(null)}
         onSaveProgress={store.upsertProgress}
+        onTraktTokensRefreshed={(tokens) =>
+          store.updateSettings({
+            traktAccessToken: tokens.accessToken,
+            traktRefreshToken: tokens.refreshToken,
+          })
+        }
         onOpenFallbackPlayers={() => {
           if (nativePlayback) {
             setFallbackPlayback(nativePlayback);

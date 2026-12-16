@@ -1,6 +1,6 @@
 export type MediaType = 'MOVIE' | 'TV' | 'ANIME';
 
-export type DebridProvider = 'TORBOX' | 'ALLDEBRID';
+export type DebridProvider = 'torbox' | 'alldebrid';
 
 export interface MediaItem {
   id: number;
@@ -31,6 +31,17 @@ export interface EpisodeItem {
   stillPath: string | null;
   airDate: string | null;
   runtimeMinutes: number | null;
+  absoluteEpisodeNumber?: number | null;
+  tmdbSeasonNumber?: number;
+  tmdbEpisodeNumber?: number;
+}
+
+export function formatEpisodeCode(ep: Pick<EpisodeItem, 'seasonNumber' | 'episodeNumber' | 'absoluteEpisodeNumber'>): string {
+  const base = `S${String(ep.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber).padStart(2, '0')}`;
+  if (ep.absoluteEpisodeNumber != null && ep.absoluteEpisodeNumber !== ep.episodeNumber) {
+    return `${base} · Ép. ${ep.absoluteEpisodeNumber}`;
+  }
+  return base;
 }
 
 export interface MediaDetail {
@@ -44,8 +55,6 @@ export interface MediaDetail {
 }
 
 export type SourceProvider = 'TORRENTIO' | 'STREMIO_ADDON';
-
-export type ProviderFilter = 'TORRENTIO' | 'STREMIO_ADDON';
 
 export type StreamFilterMode =
   | 'ALL_ELIGIBLE'
@@ -90,9 +99,10 @@ export interface StreamSource {
   canDownloadOffline: boolean;
   infoHash: string | null;
   magnetUrl: string | null;
-  torrentFileUrl: string | null;
   directStreamUrl: string | null;
   fileIdx: number | null;
+  resolvedSeason?: number | null;
+  resolvedEpisode?: number | null;
   resolution: number;
   resolutionLabel: string;
   hdrTag: string | null;
@@ -103,8 +113,9 @@ export interface StreamSource {
   seeders: number;
   audio: AudioTrackInfo;
   subtitles: SubtitleTrackInfo;
-  isCachedOnTorBox: boolean;
-  isCachedOnAllDebrid: boolean;
+  isCachedOnDebrid: boolean;
+  isCachedOnTorBox?: boolean;
+  isCachedOnAllDebrid?: boolean;
   isRecommendedForNetwork: boolean;
   estimatedBitrateMbps: number | null;
   score: number;
@@ -121,9 +132,9 @@ export interface StremioAddonConfig {
 }
 
 export interface AppSettings {
+  debridProvider: DebridProvider;
   torBoxApiKey: string;
   allDebridApiKey: string;
-  preferredDebrid: DebridProvider;
   tmdbApiKey: string;
   traktClientId: string;
   traktClientSecret: string;
@@ -134,6 +145,7 @@ export interface AppSettings {
   autoQualityByNetwork: boolean;
   requireFrOrEnSub: boolean;
   minResolution: number;
+  corsProxyUrl: string;
 }
 
 export interface WatchProgressEntry {
@@ -161,10 +173,9 @@ export interface TorBoxUser {
 
 export interface AllDebridUser {
   username: string;
-  email: string;
-  planName: string;
   isPremium: boolean;
-  fidelityPoints: number;
+  isTrial: boolean;
+  premiumUntil: number | null;
 }
 
 export interface TorBoxFile {
@@ -184,7 +195,17 @@ export interface TorBoxTorrent {
   cached: boolean;
   active: boolean;
   files: TorBoxFile[];
-  debridProvider?: DebridProvider;
+}
+
+export interface DebridTorrent {
+  id: number;
+  hash: string;
+  name: string;
+  sizeBytes: number;
+  progress: number;
+  downloadState: string;
+  ready: boolean;
+  provider: DebridProvider;
 }
 
 export interface ResolvedPlayback {
@@ -195,7 +216,6 @@ export interface ResolvedPlayback {
   fileId?: number;
   infoHash?: string | null;
   isFromCache: boolean;
-  debridProvider?: DebridProvider;
   source: StreamSource;
 }
 
@@ -218,10 +238,31 @@ export function tmdbBackdrop(path: string | null): string | null {
   return `https://image.tmdb.org/t/p/w1280${path}`;
 }
 
+export function tmdbStill(path: string | null): string | null {
+  if (!path) return null;
+  if (path.startsWith('http') || path.startsWith('data:')) return path;
+  return `https://image.tmdb.org/t/p/w500${path}`;
+}
+
+export function formatRemainingTime(positionSec: number, durationSec: number): string | null {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return null;
+  const remainingSec = Math.max(0, Math.round(durationSec - positionSec));
+  if (remainingSec < 60) return 'Moins d’1 min restante';
+  const totalMin = Math.round(remainingSec / 60);
+  if (totalMin < 60) return `${totalMin} min restantes`;
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `${hours}h${String(mins).padStart(2, '0')} restantes` : `${hours}h restantes`;
+}
+
 export function mediaTypeLabel(type: MediaType): string {
   if (type === 'MOVIE') return 'Film';
   if (type === 'ANIME') return 'Animé';
   return 'Série';
+}
+
+export function debridProviderLabel(provider: DebridProvider): string {
+  return provider === 'alldebrid' ? 'AllDebrid' : 'TorBox';
 }
 
 export function formatAudio(audio: AudioTrackInfo): string {

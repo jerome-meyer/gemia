@@ -7,12 +7,18 @@ import com.gemio.app.domain.model.MediaItem
 import com.gemio.app.domain.model.MediaType
 import com.gemio.app.domain.model.SeasonSummary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import java.util.concurrent.ConcurrentHashMap
 
 @Serializable
 private data class TmdbPagedResponse(
@@ -90,9 +96,20 @@ private data class TmdbEpisodeDto(
     val runtime: Int? = null
 )
 
-class TmdbApi(private val client: OkHttpClient) {
+class TmdbApi(
+    private val client: OkHttpClient,
+    private val animeMetadataClient: AnimeMetadataClient = AnimeMetadataClient(client)
+) {
+
+    private data class RemappedSeriesPlan(
+        val imdbId: String,
+        val tmdbSeasonNumbers: List<Int>,
+        val seasonsByNumber: Map<Int, CinemetaSeason>
+    )
 
     private val json = NetworkModule.json
+    private val remappedPlans = ConcurrentHashMap<Int, RemappedSeriesPlan>()
+    private val cachedTmdbEpisodes = ConcurrentHashMap<Int, List<TmdbEpisodeDto>>()
 
     private fun buildRequest(apiKey: String, path: String, params: Map<String, String> = emptyMap()): Request {
         val trimmed = apiKey.trim()
@@ -124,6 +141,25 @@ class TmdbApi(private val client: OkHttpClient) {
         if (apiKey.isBlank()) error("Clé API TMDB vide")
         executeString(buildRequest(apiKey, "configuration"))
         "Connexion TMDB validée ✓"
+    }
+
+    suspend fun fetchCatalogPage(
+        apiKey: String,
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        forcedType: MediaType? = null,
+        excludeAnime: Boolean = false
+    ): List<MediaItem> {
+        val raw = executeString(buildRequest(apiKey, path, params))
+        return json.decodeFromString<TmdbPagedResponse>(raw).results.mapNotNull { dto ->
+            if (excludeAnime && dto.isAnimeHeuristic()) return@mapNotNull null
+            val resolvedType = forcedType ?: when (dto.mediaType) {
+                "movie" -> MediaType.MOVIE
+                "tv" -> if (dto.isAnimeHeuristic()) MediaType.ANIME else MediaType.TV
+                else -> return@mapNotNull null
+            }
+            dto.toDomain(resolvedType)
+        }
     }
 
     suspend fun getTrendingMovies(apiKey: String): List<MediaItem> {
@@ -266,29 +302,107 @@ class TmdbApi(private val client: OkHttpClient) {
             originalLanguage = dto.originalLanguage
         )
 
+        val imdbId = dto.externalIds?.imdbId?.takeIf { it.isNotBlank() }
+        val positiveTmdbSeasons = dto.seasons
+            .filter { it.seasonNumber > 0 }
+            .sortedBy { it.seasonNumber }
+        val nonEmptyTmdbSeasons = positiveTmdbSeasons.filter { it.episodeCount > 0 }
+        val totalTmdbEpisodes = nonEmptyTmdbSeasons.sumOf { it.episodeCount }
+
+        if (imdbId != null && nonEmptyTmdbSeasons.isNotEmpty()) {
+            animeMetadataClient.registerTmdbSeasonCounts(
+                imdbId = imdbId,
+                seasonCounts = nonEmptyTmdbSeasons.associate { it.seasonNumber to it.episodeCount }
+            )
+        }
+
+        val shouldTryCinemetaSplit = imdbId != null &&
+            nonEmptyTmdbSeasons.isNotEmpty() &&
+            (detectedType == MediaType.ANIME || (nonEmptyTmdbSeasons.size == 1 && totalTmdbEpisodes > 13))
+
+        val remappedSeasons: List<SeasonSummary>? = if (shouldTryCinemetaSplit) {
+            val cmSeries = animeMetadataClient.getCinemetaSeries(imdbId!!)
+                ?.trimUnreleasedBeyond(totalTmdbEpisodes)
+            if (cmSeries != null && cmSeries.seasons.size > nonEmptyTmdbSeasons.size) {
+                val adjustedCmSeasons = extendWithTrailingTmdbEpisodesIfNeeded(
+                    cmSeasons = cmSeries.seasons,
+                    totalTmdbEpisodes = totalTmdbEpisodes
+                )
+                remappedPlans[dto.id] = RemappedSeriesPlan(
+                    imdbId = imdbId,
+                    tmdbSeasonNumbers = nonEmptyTmdbSeasons.map { it.seasonNumber },
+                    seasonsByNumber = adjustedCmSeasons.associateBy { it.seasonNumber }
+                )
+                cachedTmdbEpisodes.remove(dto.id)
+                val tmdbPosterBySeason = positiveTmdbSeasons.associate { it.seasonNumber to it.posterPath }
+                adjustedCmSeasons.map { cmSeason ->
+                    SeasonSummary(
+                        seasonNumber = cmSeason.seasonNumber,
+                        name = "Saison ${cmSeason.seasonNumber}",
+                        episodeCount = cmSeason.episodes.size,
+                        posterPath = tmdbPosterBySeason[cmSeason.seasonNumber] ?: dto.posterPath
+                    )
+                }
+            } else {
+                remappedPlans.remove(dto.id)
+                null
+            }
+        } else {
+            remappedPlans.remove(dto.id)
+            null
+        }
+
         return MediaDetail(
             item = item,
-            imdbId = dto.externalIds?.imdbId,
+            imdbId = imdbId,
             runtimeMinutes = dto.runtime ?: dto.episodeRunTime.firstOrNull(),
             genres = dto.genres.map { it.name },
             tagline = dto.tagline?.takeIf { it.isNotBlank() },
             status = dto.status,
-            seasons = dto.seasons
-                .filter { it.seasonNumber > 0 }
-                .map {
-                    SeasonSummary(
-                        seasonNumber = it.seasonNumber,
-                        name = it.name.ifBlank { "Saison ${it.seasonNumber}" },
-                        episodeCount = it.episodeCount,
-                        posterPath = it.posterPath
-                    )
-                }
+            seasons = remappedSeasons ?: positiveTmdbSeasons.map {
+                SeasonSummary(
+                    seasonNumber = it.seasonNumber,
+                    name = it.name.ifBlank { "Saison ${it.seasonNumber}" },
+                    episodeCount = it.episodeCount,
+                    posterPath = it.posterPath
+                )
+            }
         )
     }
 
     suspend fun getSeasonEpisodes(apiKey: String, tvId: Int, seasonNumber: Int): List<EpisodeItem> {
-        val raw = executeString(buildRequest(apiKey, "tv/$tvId/season/$seasonNumber"))
-        return json.decodeFromString<TmdbSeasonDetailDto>(raw).episodes.map { ep ->
+        val plan = remappedPlans[tvId]
+        if (plan != null) {
+            val cmSeason = plan.seasonsByNumber[seasonNumber] ?: return emptyList()
+            val allTmdbEps = cachedTmdbEpisodes[tvId] ?: coroutineScope {
+                plan.tmdbSeasonNumbers.sorted().map { sNum ->
+                    async { fetchRawSeasonEpisodes(apiKey, tvId, sNum) }
+                }.awaitAll().flatten()
+            }.also { loaded ->
+                if (loaded.isNotEmpty()) {
+                    cachedTmdbEpisodes[tvId] = loaded
+                }
+            }
+
+            return cmSeason.episodes.map { cmEp ->
+                val matchedTmdb = matchTmdbEpisode(cmEp, allTmdbEps)
+                EpisodeItem(
+                    seasonNumber = cmEp.season,
+                    episodeNumber = cmEp.episode,
+                    name = matchedTmdb?.name?.takeIf { it.isNotBlank() }
+                        ?: cmEp.name.ifBlank { "Épisode ${cmEp.episode}" },
+                    overview = matchedTmdb?.overview?.takeIf { it.isNotBlank() } ?: cmEp.overview,
+                    stillPath = matchedTmdb?.stillPath ?: cmEp.thumbnail,
+                    airDate = matchedTmdb?.airDate ?: cmEp.airDate,
+                    runtimeMinutes = matchedTmdb?.runtime,
+                    absoluteEpisodeNumber = cmEp.cumulativeEpisode,
+                    tmdbSeasonNumber = matchedTmdb?.seasonNumber ?: cmEp.season,
+                    tmdbEpisodeNumber = matchedTmdb?.episodeNumber ?: cmEp.episode
+                )
+            }
+        }
+
+        return fetchRawSeasonEpisodes(apiKey, tvId, seasonNumber).map { ep ->
             EpisodeItem(
                 seasonNumber = ep.seasonNumber,
                 episodeNumber = ep.episodeNumber,
@@ -299,6 +413,67 @@ class TmdbApi(private val client: OkHttpClient) {
                 runtimeMinutes = ep.runtime
             )
         }
+    }
+
+    private suspend fun fetchRawSeasonEpisodes(apiKey: String, tvId: Int, seasonNumber: Int): List<TmdbEpisodeDto> {
+        val raw = executeString(buildRequest(apiKey, "tv/$tvId/season/$seasonNumber"))
+        return json.decodeFromString<TmdbSeasonDetailDto>(raw).episodes
+    }
+
+    private fun extendWithTrailingTmdbEpisodesIfNeeded(
+        cmSeasons: List<CinemetaSeason>,
+        totalTmdbEpisodes: Int
+    ): List<CinemetaSeason> {
+        if (cmSeasons.isEmpty()) return cmSeasons
+        val maxCm = cmSeasons.last().episodes.lastOrNull()?.cumulativeEpisode ?: return cmSeasons
+        val missingTail = totalTmdbEpisodes - maxCm
+        if (missingTail !in 1..15) return cmSeasons
+
+        val lastSeason = cmSeasons.last()
+        val lastEpNum = lastSeason.episodes.maxOfOrNull { it.episode } ?: 0
+        val extraEpisodes = (1..missingTail).map { offset ->
+            val epNum = lastEpNum + offset
+            CinemetaEpisode(
+                season = lastSeason.seasonNumber,
+                episode = epNum,
+                cumulativeEpisode = maxCm + offset,
+                name = "Épisode $epNum",
+                overview = "",
+                thumbnail = null,
+                airDate = null
+            )
+        }
+        return cmSeasons.dropLast(1) + lastSeason.copy(episodes = lastSeason.episodes + extraEpisodes)
+    }
+
+    private fun matchTmdbEpisode(cmEp: CinemetaEpisode, allTmdbEps: List<TmdbEpisodeDto>): TmdbEpisodeDto? {
+        if (allTmdbEps.isEmpty()) return null
+        val directIdx = cmEp.cumulativeEpisode - 1
+        val byIndex = allTmdbEps.getOrNull(directIdx)
+
+        val cmDate = parseIsoDate(cmEp.airDate)
+        if (cmDate != null) {
+            val byIndexDate = parseIsoDate(byIndex?.airDate)
+            if (byIndex != null && byIndexDate != null && kotlin.math.abs(ChronoUnit.DAYS.between(cmDate, byIndexDate)) <= 3L) {
+                return byIndex
+            }
+            val byAirDate = allTmdbEps.withIndex()
+                .mapNotNull { (idx, tmdb) ->
+                    val d = parseIsoDate(tmdb.airDate) ?: return@mapNotNull null
+                    val diffDays = kotlin.math.abs(ChronoUnit.DAYS.between(cmDate, d))
+                    if (diffDays <= 1L) Triple(idx, diffDays, tmdb) else null
+                }
+                .minWithOrNull(compareBy<Triple<Int, Long, TmdbEpisodeDto>> { it.second }.thenBy { kotlin.math.abs(it.first - directIdx) })
+                ?.third
+            if (byAirDate != null) return byAirDate
+        }
+
+        return byIndex
+    }
+
+    private fun parseIsoDate(raw: String?): LocalDate? {
+        if (raw.isNullOrBlank() || raw.length < 10) return null
+        return runCatching { LocalDate.parse(raw.take(10)) }.getOrNull()
     }
 
     private fun TmdbMediaDto.isAnimeHeuristic(): Boolean =

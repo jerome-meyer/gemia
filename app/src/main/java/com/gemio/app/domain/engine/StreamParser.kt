@@ -14,39 +14,52 @@ import com.gemio.app.domain.model.SubtitleTrackInfo
  */
 object StreamParser {
 
-    private val sizeRegex = Regex("""(\d+(?:[.,]\d+)?)\s*(GB|Go|GiB|MB|Mo|MiB|TB|To)""", RegexOption.IGNORE_CASE)
+    private val sizeRegex = Regex("""(\d+(?:[.,]\d+)?)\s*(GiB|GB|Go|MiB|MB|Mo|TiB|TB|To)\b""", RegexOption.IGNORE_CASE)
     private val seedersRegex = Regex("""(?:👤|👥|S:|Seeds?:?)\s*(\d+)""", RegexOption.IGNORE_CASE)
 
     // Audio patterns
     private val vffRegex = Regex("""\b(VFF|TRUEFRENCH|TRUE\.?FRENCH|VF2|VFI)\b""", RegexOption.IGNORE_CASE)
     private val vfqRegex = Regex("""\b(VFQ|QUEBEC|CANADIAN\s*FRENCH)\b""", RegexOption.IGNORE_CASE)
-    private val multiRegex = Regex("""\b(MULTI|MULTi|DUAL[\s.\-_]?AUDIO)\b""", RegexOption.IGNORE_CASE)
+    private val multiRegex = Regex(
+        """(?:^|(?<=[^A-Za-z0-9]))(?:MULTI[\s.\-_]?AUDIO|MULTIDUB|MULTI(?![\s.\-_]*SUBS?(?:$|[^A-Za-z0-9])))(?:$|(?=[^A-Za-z0-9]))""",
+        RegexOption.IGNORE_CASE
+    )
+    private val multiAudioExplicitRegex = Regex(
+        """(?:^|(?<=[^A-Za-z0-9]))(?:MULTI[\s.\-_]?AUDIO|MULTIDUB)(?:$|(?=[^A-Za-z0-9]))""",
+        RegexOption.IGNORE_CASE
+    )
     private val frenchAudioRegex = Regex("""\b(FRENCH|FRANCAIS|FRANÇAIS|VF|VOF|AD\.?FR)\b""", RegexOption.IGNORE_CASE)
     private val englishAudioRegex = Regex("""\b(ENGLISH|ENG|VOA|VO)\b""", RegexOption.IGNORE_CASE)
     private val japaneseAudioRegex = Regex("""\b(JAPANESE|JAP|JPN)\b""", RegexOption.IGNORE_CASE)
 
+    // Détection des lignes Torrentio où les drapeaux listent uniquement les pistes de sous-titres (ex: Nyaa Multi Subs)
+    private val multiAudioFrFlagRegex = Regex("""Multi\s*Audio[^\n]*🇫🇷""", RegexOption.IGNORE_CASE)
+    private val multiSubsFrFlagRegex = Regex("""(?:Multi|Multiple)\s*Subs?\s*/[^\n]*🇫🇷""", RegexOption.IGNORE_CASE)
+    private val multiSubsEnFlagRegex = Regex("""(?:Multi|Multiple)\s*Subs?\s*/[^\n]*(?:🇬🇧|🇺🇸)""", RegexOption.IGNORE_CASE)
+    private val dualAudioMultiFlagsWithEnRegex = Regex("""Dual\s*Audio\s*/\s*(?:🇬🇧|🇺🇸)(?:\s*/\s*[^\n/]+){2,}""", RegexOption.IGNORE_CASE)
+
     // Subtitle patterns
     private val vostfrRegex = Regex("""\b(VOSTFR|SUBFRENCH|SUB\.?FR|FRENCH[\s.\-_]?SUBS?|STFR|VFSTFR)\b""", RegexOption.IGNORE_CASE)
-    private val vostaRegex = Regex("""\b(VOSTA|ENG[\s.\-_]?SUBS?|EN[\s.\-_]?SUBS?|ENGLISH[\s.\-_]?SUBS?|SUBENG|MULTISUB|MULTI[\s.\-_]?SUBS?)\b""", RegexOption.IGNORE_CASE)
-    private val multiSubRegex = Regex("""\b(MULTISUB|MULTI[\s.\-_]?SUBS?|SUBS)\b""", RegexOption.IGNORE_CASE)
+    private val vostaRegex = Regex("""\b(VOSTA|ENG[\s.\-_]?SUBS?|EN[\s.\-_]?SUBS?|ENGLISH[\s.\-_]?SUBS?|SUBENG|MULTISUB|MULTI[\s.\-_]?SUBS?|MULTIPLE[\s.\-_]?SUBS?|MSUBS?)\b""", RegexOption.IGNORE_CASE)
+    private val multiSubRegex = Regex("""\b(MULTISUB|MULTI[\s.\-_]?SUBS?|MULTIPLE[\s.\-_]?SUBS?|MSUBS?|SUBS)\b""", RegexOption.IGNORE_CASE)
 
     // Resolution patterns
     private val res2160Regex = Regex("""\b(2160p|4K|UHD)\b""", RegexOption.IGNORE_CASE)
     private val res1080Regex = Regex("""\b(1080p|1080i|FHD)\b""", RegexOption.IGNORE_CASE)
-    private val res720Regex = Regex("""\b(720p|HD)\b""", RegexOption.IGNORE_CASE)
+    private val res720Regex = Regex("""\b720p\b|(?<!DTS[\s.\-_])\bHD\b""", RegexOption.IGNORE_CASE)
     private val res480Regex = Regex("""\b(480p|576p|DVDRip|BDRip|SD)\b""", RegexOption.IGNORE_CASE)
     private val camRegex = Regex("""\b(CAM|HDCAM|TS|TELESYNC|TC|TELECINE|WORKPRINT|SCREENER|SCR)\b""", RegexOption.IGNORE_CASE)
 
     // HDR & Codecs
     private val dvRegex = Regex("""\b(DoVi|DV|Dolby[\s.\-_]?Vision)\b""", RegexOption.IGNORE_CASE)
-    private val hdr10PlusRegex = Regex("""\b(HDR10\+|HDR10Plus)\b""", RegexOption.IGNORE_CASE)
+    private val hdr10PlusRegex = Regex("""\bHDR10(?:\+|Plus\b)""", RegexOption.IGNORE_CASE)
     private val hdrRegex = Regex("""\b(HDR10|HDR)\b""", RegexOption.IGNORE_CASE)
     private val hevcRegex = Regex("""\b(HEVC|H\.?265|x265)\b""", RegexOption.IGNORE_CASE)
     private val av1Regex = Regex("""\b(AV1)\b""", RegexOption.IGNORE_CASE)
     private val x264Regex = Regex("""\b(AVC|H\.?264|x264)\b""", RegexOption.IGNORE_CASE)
 
     private val audioCodecRegex = Regex(
-        """\b(Atmos|TrueHD|DTS[\s.\-_]?HD[\s.\-_]?MA|DTS[\s.\-_]?X|DTS|EAC3|E-AC-3|DDP5\.1|DDP|DD\+|AC3|DD5\.1|FLAC|AAC|Opus)\b""",
+        """\b(Atmos|TrueHD|DTS[\s.\-_]?HD[\s.\-_]?MA|DTS[\s.\-_]?X|DTS|EAC3|E-AC-3|DDP5\.1|DDP|DD\+|AC3|DD5\.1|FLAC|AAC|Opus)(?!\w)""",
         RegexOption.IGNORE_CASE
     )
     private val releaseTypeRegex = Regex(
@@ -66,6 +79,8 @@ object StreamParser {
         torrentFileUrl: String? = null,
         directStreamUrl: String? = null,
         fileIdx: Int? = null,
+        resolvedSeason: Int? = null,
+        resolvedEpisode: Int? = null,
         explicitSizeBytes: Long = 0L,
         explicitSeeders: Int = 0,
         isAnime: Boolean = false
@@ -105,6 +120,8 @@ object StreamParser {
             torrentFileUrl = torrentFileUrl,
             directStreamUrl = directStreamUrl,
             fileIdx = fileIdx,
+            resolvedSeason = resolvedSeason,
+            resolvedEpisode = resolvedEpisode,
             resolution = resolution,
             hdrTag = hdrTag,
             videoCodec = videoCodec,
@@ -132,7 +149,7 @@ object StreamParser {
         val number = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return 0L
         val unit = match.groupValues[2].uppercase()
         val multiplier = when (unit) {
-            "TB", "TO" -> 1_099_511_627_776.0
+            "TB", "TO", "TIB" -> 1_099_511_627_776.0
             "GB", "GO", "GIB" -> 1_073_741_824.0
             "MB", "MO", "MIB" -> 1_048_576.0
             else -> 1.0
@@ -151,6 +168,16 @@ object StreamParser {
         val hasJpFlag = text.contains("🇯🇵")
         val isVostfr = vostfrRegex.containsMatchIn(text)
         val isMulti = multiRegex.containsMatchIn(text)
+
+        val isFrFlagFromSubsOnly = hasFrFlag &&
+            !multiAudioFrFlagRegex.containsMatchIn(text) &&
+            (multiSubsFrFlagRegex.containsMatchIn(text) || dualAudioMultiFlagsWithEnRegex.containsMatchIn(text))
+        val hasFrAudioFlag = hasFrFlag && !isFrFlagFromSubsOnly
+
+        val isEnFlagFromSubsOnly = hasEnFlag &&
+            !dualAudioMultiFlagsWithEnRegex.containsMatchIn(text) &&
+            multiSubsEnFlagRegex.containsMatchIn(text)
+        val hasEnAudioFlag = hasEnFlag && !isEnFlagFromSubsOnly
 
         // Attention : VOSTFR contient "FR" mais signifie Audio VO + Sous-titres FR (sauf si MULTI/VFF/VF explicite)
         return when {
@@ -174,7 +201,13 @@ object StreamParser {
                     codec = codec
                 )
             }
-            isMulti && (hasFrFlag || frenchAudioRegex.containsMatchIn(text) || !hasEnFlag) -> {
+            isMulti && (
+                hasFrAudioFlag ||
+                    frenchAudioRegex.containsMatchIn(text) ||
+                    !hasEnAudioFlag ||
+                    multiAudioExplicitRegex.containsMatchIn(text) ||
+                    Regex("""(?:^|(?<=[^A-Za-z0-9]))MULTi(?![\s.\-_]*Subs?)(?:$|(?=[^A-Za-z0-9]))""").containsMatchIn(text)
+                ) -> {
                 val flags = if (isAnime || hasJpFlag) listOf("🇫🇷", "🇯🇵") else listOf("🇫🇷", "🇬🇧")
                 AudioTrackInfo(
                     variant = AudioVariant.VF_MULTI,
@@ -183,7 +216,7 @@ object StreamParser {
                     codec = codec
                 )
             }
-            !isVostfr && (frenchAudioRegex.containsMatchIn(text) || hasFrFlag) -> {
+            !isVostfr && (frenchAudioRegex.containsMatchIn(text) || hasFrAudioFlag) -> {
                 AudioTrackInfo(
                     variant = AudioVariant.VF,
                     flags = listOf("🇫🇷"),
@@ -191,7 +224,13 @@ object StreamParser {
                     codec = codec
                 )
             }
-            isAnime && (hasJpFlag || japaneseAudioRegex.containsMatchIn(text) || isVostfr) -> {
+            isAnime && (
+                hasJpFlag ||
+                    japaneseAudioRegex.containsMatchIn(text) ||
+                    isVostfr ||
+                    isFrFlagFromSubsOnly ||
+                    multiSubRegex.containsMatchIn(text)
+                ) -> {
                 AudioTrackInfo(
                     variant = AudioVariant.VO_JP,
                     flags = listOf("🇯🇵"),
@@ -199,7 +238,7 @@ object StreamParser {
                     codec = codec
                 )
             }
-            hasEnFlag || englishAudioRegex.containsMatchIn(text) -> {
+            hasEnAudioFlag || englishAudioRegex.containsMatchIn(text) -> {
                 AudioTrackInfo(
                     variant = AudioVariant.VO_EN,
                     flags = listOf("🇬🇧"),

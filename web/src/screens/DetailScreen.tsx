@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
   Check,
   ExternalLink,
+  Film,
   Loader2,
+  Play,
   RefreshCw,
   Star,
 } from 'lucide-react';
@@ -14,27 +16,35 @@ import {
   type SourceSearchResult,
 } from '../api/orchestrator.ts';
 import { getMediaDetail, getSeasonEpisodes } from '../api/tmdb.ts';
+import { HorizontalShelf } from '../components/HorizontalShelf.tsx';
 import { StreamSourceCard } from '../components/MediaCards.tsx';
 import { DEMO_DETAIL, DEMO_PLAYBACK, DEMO_SOURCES } from '../data/demoData.ts';
 import { launchIosExternalPlayer } from '../engine/iosPlayers.ts';
-import { maxResultsForProviders, rankAndFilterStreams } from '../engine/streamRanker.ts';
+import { MAX_DISPLAYED_SOURCES, rankAndFilterStreams } from '../engine/streamRanker.ts';
+import { resolveActiveDebridProvider } from '../store/useGemioStore.ts';
 import {
+  debridProviderLabel,
+  formatEpisodeCode,
   mediaTypeLabel,
   tmdbBackdrop,
   tmdbPoster,
+  tmdbStill,
   type AppSettings,
   type EpisodeItem,
   type MediaDetail,
   type MediaItem,
-  type ProviderFilter,
   type ResolvedPlayback,
   type StreamFilterMode,
   type StreamSource,
   type StremioAddonConfig,
+  type WatchProgressEntry,
 } from '../types/models.ts';
 
 interface DetailScreenProps {
   media: MediaItem;
+  initialSeason?: number | null;
+  initialEpisode?: number | null;
+  progress: WatchProgressEntry[];
   settings: AppSettings;
   addons: StremioAddonConfig[];
   isFavorite: boolean;
@@ -57,6 +67,9 @@ interface DetailScreenProps {
 
 export function DetailScreen({
   media,
+  initialSeason = null,
+  initialEpisode = null,
+  progress,
   settings,
   addons,
   isFavorite,
@@ -66,13 +79,29 @@ export function DetailScreen({
   onOpenFallbackSheet,
   demoMode,
 }: DetailScreenProps) {
+  const activeDebrid = resolveActiveDebridProvider(settings);
+  const debridLabel = debridProviderLabel(activeDebrid);
+
+  // Retrouve le dernier épisode regardé pour cette série si non précisé à l'ouverture
+  const latestShowProgress = useMemo(() => {
+    if (media.mediaType === 'MOVIE') return null;
+    return (
+      progress
+        .filter((p) => p.tmdbId === media.id && p.mediaType === media.mediaType && p.season != null)
+        .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+    );
+  }, [media.id, media.mediaType, progress]);
+
   const [detail, setDetail] = useState<MediaDetail | null>(demoMode ? DEMO_DETAIL : null);
   const [loadingDetail, setLoadingDetail] = useState(!demoMode);
-  const [selectedSeason, setSelectedSeason] = useState<number>(1);
+  const [selectedSeason, setSelectedSeason] = useState<number>(
+    initialSeason ?? latestShowProgress?.season ?? 1,
+  );
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
-  const [selectedEpisode, setSelectedEpisode] = useState<number>(1);
+  const [selectedEpisode, setSelectedEpisode] = useState<number>(
+    initialEpisode ?? latestShowProgress?.episode ?? 1,
+  );
 
-  const [selectedProviders, setSelectedProviders] = useState<ProviderFilter[]>([]);
   const [filterMode, setFilterMode] = useState<StreamFilterMode>('ALL_ELIGIBLE');
   const [sourceResult, setSourceResult] = useState<SourceSearchResult | null>(null);
   const [loadingSources, setLoadingSources] = useState(false);
@@ -82,6 +111,10 @@ export function DetailScreen({
   const [lastResolved, setLastResolved] = useState<ResolvedPlayback | null>(
     demoMode ? DEMO_PLAYBACK : null,
   );
+
+  // Garde de version pour éviter les race conditions lors d'un changement rapide d'épisode
+  const fetchSeqRef = useRef(0);
+  const initialSelectionAppliedRef = useRef(false);
 
   // Chargement fiche TMDB
   useEffect(() => {
@@ -94,95 +127,123 @@ export function DetailScreen({
       setLoadingDetail(false);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     setLoadingDetail(true);
-    void getMediaDetail(settings.tmdbApiKey, media.id, media.mediaType)
+    setErrorBanner(null);
+
+    void getMediaDetail(settings.tmdbApiKey, media.id, media.mediaType, controller.signal)
       .then((d) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setDetail(d);
-        if (d.seasons.length > 0) {
-          setSelectedSeason(d.seasons[0].seasonNumber);
-          setSelectedEpisode(1);
+        if (d.seasons.length > 0 && !initialSelectionAppliedRef.current) {
+          initialSelectionAppliedRef.current = true;
+          const desiredSeason = initialSeason ?? latestShowProgress?.season ?? null;
+          const hasDesiredSeason =
+            desiredSeason != null && d.seasons.some((s) => s.seasonNumber === desiredSeason);
+          setSelectedSeason(hasDesiredSeason ? desiredSeason : d.seasons[0].seasonNumber);
+          setSelectedEpisode(
+            hasDesiredSeason ? (initialEpisode ?? latestShowProgress?.episode ?? 1) : 1,
+          );
         }
       })
       .catch((err) => {
-        if (!cancelled) setErrorBanner(err instanceof Error ? err.message : 'Erreur fiche TMDB');
+        if (!controller.signal.aborted) {
+          setErrorBanner(err instanceof Error ? err.message : 'Erreur fiche TMDB');
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoadingDetail(false);
+        if (!controller.signal.aborted) setLoadingDetail(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [demoMode, media.id, media.mediaType, settings.tmdbApiKey]);
 
-  // Chargement épisodes si série/animé
+    return () => controller.abort();
+  }, [
+    demoMode,
+    initialEpisode,
+    initialSeason,
+    latestShowProgress?.episode,
+    latestShowProgress?.season,
+    media.id,
+    media.mediaType,
+    settings.tmdbApiKey,
+  ]);
+
+  // Chargement épisodes de la saison active
   useEffect(() => {
     if (demoMode || !detail || detail.item.mediaType === 'MOVIE') return;
     if (!settings.tmdbApiKey.trim()) return;
-    let cancelled = false;
-    void getSeasonEpisodes(settings.tmdbApiKey, detail.item.id, selectedSeason).then((eps) => {
-      if (cancelled) return;
-      setEpisodes(eps);
-      if (eps.length > 0 && !eps.some((e) => e.episodeNumber === selectedEpisode)) {
-        setSelectedEpisode(eps[0].episodeNumber);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [demoMode, detail, selectedSeason, selectedEpisode, settings.tmdbApiKey]);
+    const controller = new AbortController();
 
-  // Chargement des sources
-  const fetchSources = useCallback(
-    async () => {
-      if (!detail) return;
-      if (demoMode) {
-        setSourceResult({
-          allRawSources: DEMO_SOURCES,
-          rankedSources: DEMO_SOURCES,
-          networkProfile: {
-            label: 'Fibre / Wi-Fi rapide',
-            estimatedMbps: 50,
-            recommendedMaxRes: 2160,
-            recommendedMaxBitrateMbps: 30,
-          },
-          torrentioCount: 2,
-          addonCount: 1,
-        });
-        return;
-      }
+    void getSeasonEpisodes(
+      settings.tmdbApiKey,
+      detail.item.id,
+      selectedSeason,
+      controller.signal,
+    )
+      .then((eps) => {
+        if (controller.signal.aborted) return;
+        setEpisodes(eps);
+        setSelectedEpisode((cur) =>
+          eps.length > 0 && !eps.some((e) => e.episodeNumber === cur) ? eps[0].episodeNumber : cur,
+        );
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setEpisodes([]);
+      });
 
-      setLoadingSources(true);
-      setErrorBanner(null);
-      try {
-        const res = await searchAllSources({
-          detail,
-          settings,
-          addons,
-          season: detail.item.mediaType === 'MOVIE' ? null : selectedSeason,
-          episode: detail.item.mediaType === 'MOVIE' ? null : selectedEpisode,
-          filterMode,
-          selectedProviders,
-        });
-        setSourceResult(res);
-      } catch (err) {
-        setErrorBanner(err instanceof Error ? err.message : 'Erreur recherche sources');
-      } finally {
-        setLoadingSources(false);
-      }
-    },
-    [addons, demoMode, detail, filterMode, selectedEpisode, selectedProviders, selectedSeason, settings],
-  );
+    return () => controller.abort();
+  }, [demoMode, detail, selectedSeason, settings.tmdbApiKey]);
 
-  useEffect(() => {
-    if (detail) {
-      void fetchSources();
+  // Recherche des sources avec garde anti-race-condition
+  const fetchSources = useCallback(async () => {
+    if (!detail) return;
+    if (demoMode) {
+      setSourceResult({
+        allRawSources: DEMO_SOURCES,
+        rankedSources: DEMO_SOURCES,
+        networkProfile: {
+          label: 'Fibre / Wi-Fi rapide',
+          estimatedMbps: 50,
+          recommendedMaxRes: 2160,
+          recommendedMaxBitrateMbps: 30,
+        },
+        debridProvider: activeDebrid,
+        torrentioCount: DEMO_SOURCES.length,
+        addonCount: 0,
+      });
+      return;
     }
+
+    const seq = ++fetchSeqRef.current;
+    setLoadingSources(true);
+    setErrorBanner(null);
+    try {
+      const res = await searchAllSources({
+        detail,
+        settings,
+        addons,
+        season: detail.item.mediaType === 'MOVIE' ? null : selectedSeason,
+        episode: detail.item.mediaType === 'MOVIE' ? null : selectedEpisode,
+        filterMode,
+      });
+      if (seq !== fetchSeqRef.current) return;
+      setSourceResult(res);
+    } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
+      setErrorBanner(err instanceof Error ? err.message : 'Erreur recherche sources');
+    } finally {
+      if (seq === fetchSeqRef.current) setLoadingSources(false);
+    }
+  }, [activeDebrid, addons, demoMode, detail, filterMode, selectedEpisode, selectedSeason, settings]);
+
+  // Relance la recherche lors d'un changement d'épisode/saison
+  useEffect(() => {
+    if (!detail) return;
+    if (!demoMode) setLastResolved(null);
+    void fetchSources();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail, selectedSeason, selectedEpisode]);
 
-  // Re-classement local instantané au changement de filtre ou fournisseur
+  // Re-classement local instantané au changement de filtre
   const displayedSources = useMemo(() => {
     if (!sourceResult || !detail) return [];
     return rankAndFilterStreams(
@@ -191,17 +252,26 @@ export function DetailScreen({
       sourceResult.networkProfile,
       settings,
       filterMode,
-      selectedProviders,
     );
-  }, [detail, filterMode, selectedProviders, settings, sourceResult]);
+  }, [detail, filterMode, settings, sourceResult]);
 
-  const activeCap = maxResultsForProviders(selectedProviders);
+  const bestSource = displayedSources[0] ?? null;
 
-  const toggleProvider = (provider: ProviderFilter) => {
-    setSelectedProviders((prev) =>
-      prev.includes(provider) ? prev.filter((p) => p !== provider) : [...prev, provider],
-    );
-  };
+  // Progression par épisode pour les vignettes
+  const episodeProgressMap = useMemo(() => {
+    const map = new Map<string, WatchProgressEntry>();
+    for (const p of progress) {
+      if (
+        p.tmdbId === media.id &&
+        p.mediaType === media.mediaType &&
+        p.season != null &&
+        p.episode != null
+      ) {
+        map.set(`${p.season}:${p.episode}`, p);
+      }
+    }
+    return map;
+  }, [media.id, media.mediaType, progress]);
 
   const executePlay = async (source: StreamSource) => {
     if (!detail) return;
@@ -217,7 +287,7 @@ export function DetailScreen({
         streamUrl: source.directStreamUrl ?? DEMO_PLAYBACK.streamUrl,
         title: detail.item.title,
         subtitle,
-        isFromCache: source.isCachedOnTorBox,
+        isFromCache: source.isCachedOnDebrid,
         source,
       };
       setLastResolved(pb);
@@ -246,17 +316,15 @@ export function DetailScreen({
         launchIosExternalPlayer(settings.playerChoice, playback.streamUrl, playback.title);
       }
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Impossible de résoudre la source');
+      setErrorBanner(
+        err instanceof Error ? err.message : `Impossible de résoudre la source ${debridLabel}`,
+      );
     } finally {
       setResolvingId(null);
     }
   };
 
-  const handlePlayRequest = (source: StreamSource) => {
-    void executePlay(source);
-  };
-
-  const handleDownloadTorrentioOnly = async (source: StreamSource) => {
+  const handleDownload = async (source: StreamSource) => {
     if (!source.canDownloadOffline || !detail) return;
     setResolvingId(source.id);
     setErrorBanner(null);
@@ -287,272 +355,358 @@ export function DetailScreen({
   const backdrop = tmdbBackdrop(detail?.item.backdropPath ?? media.backdropPath);
   const poster = tmdbPoster(detail?.item.posterPath ?? media.posterPath);
   const currentItem = detail?.item ?? media;
+  const isSeries = detail != null && detail.item.mediaType !== 'MOVIE';
+  const epTag = isSeries
+    ? `S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
+    : null;
 
   return (
-    <div className="min-h-dvh pb-32 md:pb-14">
-      {/* Immersive Backdrop + Clear Liquid Glass floating orbs */}
-      <div className="relative h-[300px] sm:h-[360px] w-full overflow-hidden bg-[#0e111b]">
-        {backdrop && <img src={backdrop} alt={currentItem.title} className="h-full w-full object-cover" />}
-        <div className="absolute inset-0 bg-gradient-to-t from-[#06070b] via-[#06070b]/45 to-black/30" />
-
-        <div className="safe-top absolute inset-x-4 top-3 z-20 flex items-center justify-between md:inset-x-8">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="Retour"
-            className="fluid-press ios26-glass-clear flex h-10 w-10 items-center justify-center rounded-full text-white"
-          >
-            <ArrowLeft className="h-5 w-5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onToggleFavorite(currentItem)}
-            aria-label={isFavorite ? 'Retirer de ma liste' : 'Ajouter à ma liste'}
-            className="fluid-press ios26-glass-clear flex h-10 w-10 items-center justify-center rounded-full text-white"
-          >
-            {isFavorite ? (
-              <Check className="h-5 w-5 text-[#30d158]" />
-            ) : (
-              <Bookmark className="h-5 w-5" />
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Header info */}
-      <div className="-mt-20 relative z-10 px-4 md:px-8 max-w-5xl">
-        <div className="flex gap-4 items-end">
-          {poster && (
+    <div className="min-h-dvh pb-16 md:pb-16">
+      <div className="mx-auto max-w-[1280px]">
+        {/* Backdrop immersif */}
+        <div className="relative h-[280px] sm:h-[340px] md:h-[400px] md:mx-8 md:mt-5 md:rounded-[26px] overflow-hidden bg-[#121214] md:ring-1 md:ring-white/10">
+          {backdrop && (
             <img
-              src={poster}
+              src={backdrop}
               alt={currentItem.title}
-              className="h-36 w-24 sm:h-44 sm:w-30 shrink-0 rounded-[18px] object-cover ring-1 ring-white/15 shadow-2xl"
+              className="h-full w-full object-cover object-center"
             />
           )}
-          <div className="min-w-0 pb-1">
-            <div className="flex flex-wrap items-center gap-2 text-[0.75rem] font-semibold text-white/75">
-              <span className="rounded-full bg-white/12 px-2.5 py-0.5">
-                {mediaTypeLabel(currentItem.mediaType)}
-              </span>
-              {currentItem.releaseYear && <span>{currentItem.releaseYear}</span>}
-              {detail?.runtimeMinutes && <span>{detail.runtimeMinutes} min</span>}
-              {currentItem.voteAverage > 0 && (
-                <span className="inline-flex items-center gap-1 text-white">
-                  <Star className="h-3 w-3 fill-[#ffd60a] text-[#ffd60a]" />
-                  {currentItem.voteAverage.toFixed(1)}
-                </span>
+          <div className="absolute inset-0 bg-gradient-to-t from-black via-black/45 to-black/25" />
+
+          <div className="safe-top absolute inset-x-4 top-3 z-20 flex items-center justify-between md:inset-x-6 md:top-5">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Retour"
+              className="fluid-press ios26-glass-clear inline-flex h-10 w-10 sm:w-auto items-center justify-center gap-1.5 rounded-full sm:px-4 text-[0.84rem] font-semibold text-white"
+            >
+              <ArrowLeft className="h-4.5 w-4.5" />
+              <span className="hidden sm:inline">Retour</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleFavorite(currentItem)}
+              aria-label={isFavorite ? 'Retirer de ma liste' : 'Ajouter à ma liste'}
+              className="fluid-press ios26-glass-clear flex h-10 w-10 items-center justify-center rounded-full text-white"
+            >
+              {isFavorite ? (
+                <Check className="h-5 w-5 text-[#30d158]" />
+              ) : (
+                <Bookmark className="h-5 w-5" />
               )}
-            </div>
-            <h1 className="type-display mt-1.5 text-white">{currentItem.title}</h1>
-            {detail?.genres && detail.genres.length > 0 && (
-              <div className="mt-1 text-[0.78rem] text-white/55">{detail.genres.join(' · ')}</div>
-            )}
+            </button>
           </div>
         </div>
 
-        {currentItem.overview && (
-          <p className="mt-4 text-[0.9rem] leading-relaxed text-white/75">{currentItem.overview}</p>
-        )}
+        {/* En-tête fiche + Bouton principal Lire */}
+        <div className="-mt-20 sm:-mt-24 relative z-10 px-4 md:px-8">
+          <div className="flex flex-col sm:flex-row sm:items-end gap-4 sm:gap-6">
+            {poster && (
+              <img
+                src={poster}
+                alt={currentItem.title}
+                className="h-36 w-24 sm:h-48 sm:w-32 shrink-0 rounded-[18px] object-cover ring-1 ring-white/15 shadow-2xl"
+              />
+            )}
 
-        {/* Sélecteur Saisons / Épisodes */}
-        {detail && detail.item.mediaType !== 'MOVIE' && detail.seasons.length > 0 && (
-          <div className="mt-6 space-y-3">
-            <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
-              {detail.seasons.map((s) => (
+            <div className="min-w-0 flex-1 pb-1">
+              <div className="flex flex-wrap items-center gap-2 text-[0.76rem] font-semibold text-white/75">
+                <span className="rounded-full bg-white/14 px-2.5 py-0.5 backdrop-blur-md">
+                  {mediaTypeLabel(currentItem.mediaType)}
+                </span>
+                {currentItem.releaseYear && <span>{currentItem.releaseYear}</span>}
+                {detail?.runtimeMinutes && <span>{detail.runtimeMinutes} min</span>}
+                {currentItem.voteAverage > 0 && (
+                  <span className="inline-flex items-center gap-1 text-white">
+                    <Star className="h-3 w-3 fill-[#ffd60a] text-[#ffd60a]" />
+                    {currentItem.voteAverage.toFixed(1)}
+                  </span>
+                )}
+              </div>
+
+              <h1 className="type-display mt-1.5 text-white">{currentItem.title}</h1>
+              {detail?.genres && detail.genres.length > 0 && (
+                <div className="mt-1 text-[0.8rem] text-white/55">{detail.genres.join(' · ')}</div>
+              )}
+
+              {/* Action principale Lire (meilleure source) */}
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
                 <button
-                  key={s.seasonNumber}
                   type="button"
+                  disabled={!bestSource || resolvingId !== null || loadingSources}
                   onClick={() => {
-                    setSelectedSeason(s.seasonNumber);
-                    setSelectedEpisode(1);
+                    if (bestSource) void executePlay(bestSource);
                   }}
-                  className={`fluid-press shrink-0 rounded-full px-4 py-1.5 text-[0.82rem] font-semibold ${
-                    selectedSeason === s.seasonNumber
-                      ? 'bg-white text-[#06070b]'
-                      : 'bg-white/10 text-white/75'
-                  }`}
+                  className="fluid-press inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-[0.9rem] font-bold text-black hover:bg-white/92 disabled:opacity-45"
                 >
-                  Saison {s.seasonNumber}
+                  {resolvingId && bestSource && resolvingId === bestSource.id ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Play className="h-4 w-4 fill-current" />
+                  )}
+                  <span>
+                    {loadingSources
+                      ? 'Recherche des sources…'
+                      : bestSource
+                        ? `Lire${epTag ? ` ${epTag}` : ''} · ${bestSource.resolutionLabel}`
+                        : 'Aucune source'}
+                  </span>
                 </button>
-              ))}
-            </div>
 
-            {episodes.length > 0 && (
-              <div className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1">
-                {episodes.map((ep) => (
+                <button
+                  type="button"
+                  onClick={() => onToggleFavorite(currentItem)}
+                  className="fluid-press ios26-glass-clear inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[0.86rem] font-semibold text-white"
+                >
+                  {isFavorite ? (
+                    <>
+                      <Check className="h-4 w-4 text-[#30d158]" />
+                      Dans ma liste
+                    </>
+                  ) : (
+                    <>
+                      <Bookmark className="h-4 w-4" />
+                      Ma liste
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {currentItem.overview && (
+            <p className="mt-5 max-w-4xl text-[0.92rem] leading-relaxed text-white/75">
+              {currentItem.overview}
+            </p>
+          )}
+
+          {/* Sélecteur Saisons / Épisodes avec vignettes TMDB */}
+          {detail && detail.item.mediaType !== 'MOVIE' && detail.seasons.length > 0 && (
+            <div className="mt-7 space-y-3.5">
+              <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+                {detail.seasons.map((s) => (
                   <button
-                    key={ep.episodeNumber}
+                    key={s.seasonNumber}
                     type="button"
-                    onClick={() => setSelectedEpisode(ep.episodeNumber)}
-                    className={`fluid-press w-[210px] shrink-0 rounded-2xl border p-3 text-left transition-colors ${
-                      selectedEpisode === ep.episodeNumber
-                        ? 'border-[#0a84ff] bg-[#0a84ff]/16'
-                        : 'border-white/10 bg-[#151720]'
+                    onClick={() => {
+                      setSelectedSeason(s.seasonNumber);
+                      setSelectedEpisode(1);
+                    }}
+                    className={`fluid-press shrink-0 rounded-full px-4 py-1.5 text-[0.82rem] font-semibold transition-colors ${
+                      selectedSeason === s.seasonNumber
+                        ? 'bg-white text-black'
+                        : 'bg-white/10 text-white/75 hover:bg-white/16'
                     }`}
                   >
-                    <div className="text-[0.72rem] font-bold text-[#64d2ff]">
-                      Épisode {ep.episodeNumber}
-                    </div>
-                    <div className="mt-0.5 truncate text-[0.84rem] font-semibold text-white">
-                      {ep.name}
-                    </div>
+                    Saison {s.seasonNumber}
                   </button>
                 ))}
               </div>
-            )}
-          </div>
-        )}
 
-        {/* Bannière d’erreur */}
-        {errorBanner && (
-          <div className="mt-4 rounded-2xl bg-[#ff453a]/15 border border-[#ff453a]/30 px-4 py-3 text-[0.84rem] text-[#ff938c]">
-            {errorBanner}
-          </div>
-        )}
+              {episodes.length > 0 && (
+                <HorizontalShelf contentClassName="px-0">
+                  {episodes.map((ep) => {
+                    const still = tmdbStill(ep.stillPath);
+                    const epProg = episodeProgressMap.get(`${ep.seasonNumber}:${ep.episodeNumber}`);
+                    const epRatio =
+                      epProg && epProg.durationSec > 0
+                        ? Math.max(0.03, Math.min(1, epProg.positionSec / epProg.durationSec))
+                        : 0;
+                    const active = selectedEpisode === ep.episodeNumber;
 
-        {/* Bouton persistant « Ça ne marche pas ? Essayer une autre application » */}
-        {lastResolved && detail && (
-          <div className="mt-5 rounded-3xl ios26-glass-regular p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[0.82rem] font-bold text-white">
-                Lien TorBox prêt · Changer de lecteur iOS / Web
-              </div>
-              <div className="truncate text-[0.74rem] text-white/60">
-                Lecteur par défaut, VLC, Outplayer ou Infuse en un clic.
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() =>
-                onOpenFallbackSheet(
-                  lastResolved,
-                  detail,
-                  detail.item.mediaType === 'MOVIE' ? null : selectedSeason,
-                  detail.item.mediaType === 'MOVIE' ? null : selectedEpisode,
-                )
-              }
-              className="fluid-press inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-[0.8rem] font-bold text-[#06070b]"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              Ça ne marche pas ?
-            </button>
-          </div>
-        )}
+                    return (
+                      <button
+                        key={ep.episodeNumber}
+                        type="button"
+                        onClick={() => setSelectedEpisode(ep.episodeNumber)}
+                        className={`fluid-press group w-[228px] sm:w-[248px] shrink-0 overflow-hidden rounded-[12px] border text-left transition-colors ${
+                          active
+                            ? 'border-[#E50914] bg-[#E50914]/12'
+                            : 'border-white/10 bg-[#18181e] hover:border-white/25'
+                        }`}
+                      >
+                        <div className="relative aspect-video w-full overflow-hidden bg-[#2c2c2e]">
+                          {still ? (
+                            <img
+                              src={still}
+                              alt={ep.name}
+                              loading="lazy"
+                              className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center">
+                              <Film className="h-6 w-6 text-white/30" />
+                            </div>
+                          )}
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
 
-        {/* Section Sources */}
-        <section className="mt-7">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="type-section text-white">Sources disponibles</h2>
-              {sourceResult && (
-                <p className="mt-0.5 text-[0.76rem] text-white/55">
-                  {displayedSources.length} affichées (max {activeCap}) · Torrentio :{' '}
-                  {sourceResult.torrentioCount}
-                  {sourceResult.addonCount > 0 ? ` · Addons : ${sourceResult.addonCount}` : ''}
-                </p>
+                          <span
+                            className={`absolute left-2 top-2 rounded-md px-2 py-0.5 text-[0.68rem] font-bold backdrop-blur-md ${
+                              active ? 'bg-[#E50914] text-white' : 'bg-black/75 text-white/90'
+                            }`}
+                          >
+                            {ep.absoluteEpisodeNumber != null &&
+                            ep.absoluteEpisodeNumber !== ep.episodeNumber
+                              ? formatEpisodeCode(ep)
+                              : `E${String(ep.episodeNumber).padStart(2, '0')}`}
+                          </span>
+
+                          {ep.runtimeMinutes && (
+                            <span className="absolute right-2 top-2 rounded-full bg-black/70 px-2 py-0.5 text-[0.66rem] font-medium text-white/85 backdrop-blur-md">
+                              {ep.runtimeMinutes} min
+                            </span>
+                          )}
+
+                          {epRatio > 0 && (
+                            <div className="absolute inset-x-2.5 bottom-2 h-1 overflow-hidden rounded-full bg-white/25">
+                              <div
+                                className="h-full rounded-full bg-white"
+                                style={{ width: `${Math.round(epRatio * 100)}%` }}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="p-2.5">
+                          <div className="truncate text-[0.83rem] font-semibold text-white">
+                            {ep.name}
+                          </div>
+                          {ep.overview && (
+                            <p className="mt-0.5 line-clamp-2 text-[0.72rem] leading-snug text-white/55">
+                              {ep.overview}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </HorizontalShelf>
               )}
             </div>
+          )}
 
-            <button
-              type="button"
-              onClick={() => void fetchSources()}
-              disabled={loadingSources}
-              aria-label="Recharger les sources"
-              className="fluid-press flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white"
-            >
-              <RefreshCw className={`h-4 w-4 ${loadingSources ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
+          {/* Bannière d’erreur */}
+          {errorBanner && (
+            <div className="mt-5 rounded-2xl bg-[#ff453a]/15 border border-[#ff453a]/30 px-4 py-3 text-[0.84rem] text-[#ff938c]">
+              {errorBanner}
+            </div>
+          )}
 
-          {/* Filtre multi-sélection fournisseurs */}
-          <div className="no-scrollbar mt-3 flex gap-2 overflow-x-auto pb-1">
-            <button
-              type="button"
-              onClick={() => setSelectedProviders([])}
-              className={`fluid-press shrink-0 rounded-full px-3.5 py-1.5 text-[0.78rem] font-semibold ${
-                selectedProviders.length === 0
-                  ? 'bg-white text-[#06070b]'
-                  : 'bg-white/10 text-white/75'
-              }`}
-            >
-              Toutes sources (15)
-            </button>
-            {(
-              [
-                ['TORRENTIO', 'Torrentio'],
-                ['STREMIO_ADDON', 'Addons Stremio'],
-              ] as const
-            ).map(([id, label]) => {
-              const active = selectedProviders.includes(id);
-              return (
+          {/* Bouton persistant « Changer de lecteur » */}
+          {lastResolved && detail && (
+            <div className="mt-5 rounded-2xl ios26-glass-regular p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[0.84rem] font-bold text-white">
+                  Lien {debridLabel} prêt · Changer de lecteur
+                </div>
+                <div className="truncate text-[0.74rem] text-white/60">
+                  Lecteur intégré, VLC / MPV (.m3u), Outplayer, Infuse ou copie directe.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenFallbackSheet(
+                    lastResolved,
+                    detail,
+                    detail.item.mediaType === 'MOVIE' ? null : selectedSeason,
+                    detail.item.mediaType === 'MOVIE' ? null : selectedEpisode,
+                  )
+                }
+                className="fluid-press inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-[0.8rem] font-bold text-black hover:bg-white/92"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Autre lecteur
+              </button>
+            </div>
+          )}
+
+          {/* Section Sources */}
+          <section className="mt-8">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="type-section text-white">
+                  Sources disponibles{epTag ? ` · ${epTag}` : ''}
+                </h2>
+                {sourceResult && (
+                  <p className="mt-0.5 text-[0.76rem] text-white/55">
+                    {displayedSources.length} affichées (max {MAX_DISPLAYED_SOURCES}) · Débrideur :{' '}
+                    {debridLabel} · Torrentio : {sourceResult.torrentioCount}
+                    {sourceResult.addonCount > 0 ? ` · Addons : ${sourceResult.addonCount}` : ''}
+                  </p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void fetchSources()}
+                disabled={loadingSources}
+                aria-label="Recharger les sources"
+                className="fluid-press flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/16 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${loadingSources ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            {/* Filtres audio / sous-titres / cache */}
+            <div className="no-scrollbar mt-3 flex gap-2 overflow-x-auto pb-1">
+              {(
+                [
+                  ['ALL_ELIGIBLE', 'Recommandés'],
+                  ['FRENCH_AUDIO_ONLY', 'VF / VFF / MULTI'],
+                  ['VOSTFR_ONLY', 'VOSTFR'],
+                  ['CACHED_ONLY', `En cache ${debridLabel}`],
+                  ['SHOW_EVERYTHING', 'Tout afficher'],
+                ] as const
+              ).map(([mode, label]) => (
                 <button
-                  key={id}
+                  key={mode}
                   type="button"
-                  onClick={() => toggleProvider(id)}
-                  className={`fluid-press shrink-0 rounded-full px-3.5 py-1.5 text-[0.78rem] font-semibold ${
-                    active ? 'bg-[#0a84ff] text-white' : 'bg-white/10 text-white/75'
+                  onClick={() => setFilterMode(mode)}
+                  className={`fluid-press shrink-0 rounded-full px-3.5 py-1.5 text-[0.76rem] font-semibold border transition-colors ${
+                    filterMode === mode
+                      ? 'border-[#0a84ff]/80 bg-[#0a84ff]/20 text-[#64d2ff]'
+                      : 'border-white/10 bg-white/[0.04] text-white/65 hover:bg-white/[0.08]'
                   }`}
                 >
                   {label}
                 </button>
-              );
-            })}
-          </div>
+              ))}
+            </div>
 
-          {/* Filtres audio / sous-titres / cache */}
-          <div className="no-scrollbar mt-2 flex gap-2 overflow-x-auto pb-1">
-            {(
-              [
-                ['ALL_ELIGIBLE', 'Recommandés'],
-                ['FRENCH_AUDIO_ONLY', 'VF / VFF / MULTI'],
-                ['VOSTFR_ONLY', 'VOSTFR'],
-                ['CACHED_ONLY', 'En cache'],
-                ['SHOW_EVERYTHING', 'Tout afficher'],
-              ] as const
-            ).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setFilterMode(mode)}
-                className={`fluid-press shrink-0 rounded-full px-3 py-1 text-[0.75rem] font-semibold border ${
-                  filterMode === mode
-                    ? 'border-[#64d2ff]/70 bg-[#0a84ff]/20 text-[#64d2ff]'
-                    : 'border-white/10 bg-white/[0.04] text-white/65'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {/* Liste des sources */}
-          <div className="mt-4 space-y-3">
-            {loadingDetail || loadingSources ? (
-              <div className="flex items-center justify-center py-14 text-white/60">
-                <Loader2 className="h-5 w-5 animate-spin mr-2" />
-                Analyse des sources et du cache TorBox / AllDebrid...
-              </div>
-            ) : displayedSources.length === 0 ? (
-              <div className="ios26-surface-card rounded-3xl p-6 text-center text-[0.88rem] text-white/60">
-                Aucune source ne correspond aux filtres sélectionnés. Essayez « Tout afficher » ou
-                élargissez les fournisseurs.
-              </div>
-            ) : (
-              displayedSources.map((src) => (
-                <StreamSourceCard
-                  key={src.id}
-                  source={src}
-                  busy={resolvingId === src.id}
-                  onPlay={() => handlePlayRequest(src)}
-                  onDownload={
-                    src.canDownloadOffline ? () => void handleDownloadTorrentioOnly(src) : undefined
-                  }
-                />
-              ))
-            )}
-          </div>
-        </section>
+            {/* Liste des sources */}
+            <div className="mt-4 space-y-2.5">
+              {loadingDetail || loadingSources ? (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2 text-[0.82rem] text-white/55 pb-1">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#0a84ff]" />
+                    Analyse des sources et du débrideur ({debridLabel})…
+                  </div>
+                  {Array.from({ length: 4 }).map((_, i) => (
+                    <div key={i} className="skeleton-box h-[112px] w-full rounded-[18px]" />
+                  ))}
+                </div>
+              ) : displayedSources.length === 0 ? (
+                <div className="ios26-surface-card rounded-3xl p-6 text-center text-[0.88rem] text-white/60">
+                  Aucune source ne correspond aux filtres sélectionnés. Essayez « Tout afficher ».
+                </div>
+              ) : (
+                displayedSources.map((src) => (
+                  <StreamSourceCard
+                    key={src.id}
+                    source={src}
+                    busy={resolvingId === src.id}
+                    debridLabel={debridLabel}
+                    onPlay={() => void executePlay(src)}
+                    onDownload={src.canDownloadOffline ? () => void handleDownload(src) : undefined}
+                  />
+                ))
+              )}
+            </div>
+          </section>
+        </div>
       </div>
     </div>
   );

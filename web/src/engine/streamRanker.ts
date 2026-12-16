@@ -1,11 +1,11 @@
 import type {
   AppSettings,
   NetworkProfile,
-  ProviderFilter,
-  SourceProvider,
   StreamFilterMode,
   StreamSource,
 } from '../types/models.ts';
+
+export const MAX_DISPLAYED_SOURCES = 15;
 
 export function detectNetworkProfile(): NetworkProfile {
   const nav =
@@ -16,7 +16,7 @@ export function detectNetworkProfile(): NetworkProfile {
   const eff = nav?.connection?.effectiveType;
   const estimatedMbps =
     typeof downlink === 'number' && downlink > 0
-      ? Math.max(2, downlink * 4)
+      ? Math.max(2, downlink * 4) // Chrome caps downlink at 10 Mbps
       : eff === '3g'
         ? 6
         : 55;
@@ -32,25 +32,12 @@ export function detectNetworkProfile(): NetworkProfile {
   };
 }
 
-export function maxResultsForProviders(selected: ProviderFilter[]): number {
-  return selected.length === 1 ? 10 : 15;
-}
-
-function matchesProviderFilter(filter: ProviderFilter, provider: SourceProvider): boolean {
-  if (filter === 'TORRENTIO') return provider === 'TORRENTIO';
-  return provider === 'STREMIO_ADDON';
-}
-
 function estimateBitrate(res: number): number {
   if (res >= 2160) return 28;
   if (res >= 1080) return 10;
   if (res >= 720) return 4.5;
   if (res >= 480) return 2.0;
   return 3.0;
-}
-
-function isSourceCached(source: StreamSource): boolean {
-  return Boolean(source.isCachedOnTorBox || source.isCachedOnAllDebrid);
 }
 
 function matchesMinimumLanguage(source: StreamSource): boolean {
@@ -67,7 +54,6 @@ export function rankAndFilterStreams(
   networkProfile: NetworkProfile,
   settings: AppSettings,
   filterMode: StreamFilterMode = 'ALL_ELIGIBLE',
-  selectedProviders: ProviderFilter[] = [],
 ): StreamSource[] {
   const durationSec = Math.max(15, runtimeMinutes ?? 105) * 60;
 
@@ -83,9 +69,7 @@ export function rankAndFilterStreams(
   const deduped: StreamSource[] = [];
   for (const group of byHash.values()) {
     group.sort((a, b) => {
-      const aCached = isSourceCached(a);
-      const bCached = isSourceCached(b);
-      if (aCached !== bCached) return aCached ? -1 : 1;
+      if (a.isCachedOnDebrid !== b.isCachedOnDebrid) return a.isCachedOnDebrid ? -1 : 1;
       if (a.audio.priority !== b.audio.priority) return b.audio.priority - a.audio.priority;
       return (b.subtitles.isKnown ? 1 : 0) - (a.subtitles.isKnown ? 1 : 0);
     });
@@ -95,11 +79,13 @@ export function rankAndFilterStreams(
   // 2. Calcul bitrate & score
   const scored = deduped.map((src) => {
     const bitrate =
-      src.sizeBytes > 0 ? (src.sizeBytes * 8) / durationSec / 1_000_000 : estimateBitrate(src.resolution);
+      src.sizeBytes > 0
+        ? (src.sizeBytes * 8) / durationSec / 1_000_000
+        : estimateBitrate(src.resolution);
     const fitsNetwork = bitrate <= networkProfile.recommendedMaxBitrateMbps;
 
     let score = 250;
-    if (isSourceCached(src)) score += 300;
+    if (src.isCachedOnDebrid) score += 300;
 
     if (src.audio.variant === 'VFF') score += 260;
     else if (src.audio.variant === 'VF_MULTI') score += 240;
@@ -131,19 +117,14 @@ export function rankAndFilterStreams(
     };
   });
 
-  // 3. Filtrage provenance + langue/cache
+  // 3. Filtrage langue / cache / résolution
   const filtered = scored.filter((src) => {
-    const providerOk =
-      selectedProviders.length === 0 ||
-      selectedProviders.some((f) => matchesProviderFilter(f, src.provider));
-    if (!providerOk) return false;
-
     const meetsMinRes = src.resolution === 0 || src.resolution >= settings.minResolution;
     switch (filterMode) {
       case 'SHOW_EVERYTHING':
         return true;
       case 'CACHED_ONLY':
-        return isSourceCached(src) && meetsMinRes;
+        return src.isCachedOnDebrid && meetsMinRes;
       case 'FRENCH_AUDIO_ONLY':
         return src.audio.isFrenchAudio && meetsMinRes;
       case 'VOSTFR_ONLY':
@@ -153,9 +134,8 @@ export function rankAndFilterStreams(
     }
   });
 
-  // 4. Tri décroissant + plafond strict (10 si 1 source, 15 sinon)
-  const cap = maxResultsForProviders(selectedProviders);
-  const top = filtered.sort((a, b) => b.score - a.score).slice(0, cap);
+  // 4. Tri décroissant + plafond
+  const top = filtered.sort((a, b) => b.score - a.score).slice(0, MAX_DISPLAYED_SOURCES);
 
   if (!settings.autoQualityByNetwork || top.length === 0) return top;
 

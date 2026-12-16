@@ -1,6 +1,9 @@
 package com.gemio.app.ui.screens.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,26 +16,41 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -47,28 +65,34 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.gemio.app.AppContainer
+import com.gemio.app.core.database.FavoriteEntity
+import com.gemio.app.data.remote.CatalogCategory
+import com.gemio.app.data.remote.DynamicCatalogPayload
 import com.gemio.app.domain.model.MediaItem
 import com.gemio.app.domain.model.MediaType
 import com.gemio.app.ui.components.ContinueWatchingCard
 import com.gemio.app.ui.components.PosterCard
-import com.gemio.app.ui.theme.ContentSurfaceCard
+import com.gemio.app.ui.components.TopTenShelf
 import com.gemio.app.ui.theme.GemioColors
-import com.gemio.app.ui.theme.GlassVariant
-import com.gemio.app.ui.theme.LiquidGlassButton
-import com.gemio.app.ui.theme.LiquidGlassOrb
-import com.gemio.app.ui.theme.LocalHazeState
 import com.gemio.app.ui.theme.glassPaddingForTv
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
-import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val HeroTopScrim = Brush.verticalGradient(
-    colors = listOf(Color(0x99000000), Color.Transparent)
+private val NetflixTopScrim = Brush.verticalGradient(
+    colors = listOf(Color(0xEB0B0B0E), Color(0x8C0B0B0E), Color.Transparent)
 )
 
-private val HeroBottomScrim = Brush.verticalGradient(
-    colors = listOf(Color.Transparent, Color(0x66000000), Color(0xE0000000), GemioColors.DeepVoid)
+private val NetflixBottomScrim = Brush.verticalGradient(
+    colors = listOf(
+        Color.Transparent,
+        Color(0x550B0B0E),
+        Color(0xDC0B0B0E),
+        GemioColors.DeepVoid
+    )
+)
+
+private val NetflixLeftScrim = Brush.horizontalGradient(
+    colors = listOf(Color(0xB80B0B0E), Color(0x450B0B0E), Color.Transparent)
 )
 
 @Composable
@@ -76,33 +100,61 @@ fun HomeScreen(
     container: AppContainer,
     isTv: Boolean,
     onOpenDetail: (Int, MediaType) -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenRecommender: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(initialValue = null)
-    val recentProgress by container.database.watchProgressDao().observeRecent().collectAsStateWithLifecycle(initialValue = emptyList())
+    val recentProgress by container.database.watchProgressDao().observeRecent()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val favorites by container.database.favoriteDao().observeAll()
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val favoriteKeys = remember(favorites) { favorites.map { it.key }.toSet() }
+
     val scope = rememberCoroutineScope()
 
+    var activeCategoryName by rememberSaveable { mutableStateOf(CatalogCategory.ALL.name) }
+    val activeCategory = remember(activeCategoryName) {
+        runCatching { CatalogCategory.valueOf(activeCategoryName) }.getOrDefault(CatalogCategory.ALL)
+    }
+    var rotationOffset by rememberSaveable { mutableIntStateOf(0) }
+    var heroIdx by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var trendingMovies by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var trendingTv by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var popularAnime by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var topMovies by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
 
-    fun loadCatalog(tmdbKey: String) {
+    val tmdbKey = settings?.tmdbApiKey?.trim().orEmpty()
+    val cacheKey = remember(tmdbKey, activeCategory, rotationOffset) {
+        AppContainer.DynamicCatalogCacheKey(
+            keySignature = tmdbKey.hashCode(),
+            category = activeCategory,
+            rotationOffset = rotationOffset
+        )
+    }
+    var catalog by remember { mutableStateOf<DynamicCatalogPayload?>(null) }
+
+    fun loadCatalog(forceRefresh: Boolean = false) {
         if (tmdbKey.isBlank()) return
+        if (!forceRefresh) {
+            container.cachedDynamicCatalogs[cacheKey]?.let { cached ->
+                catalog = cached
+                heroIdx = 0
+                error = null
+                return
+            }
+        }
         scope.launch {
             loading = true
             error = null
             runCatching {
-                val m = async { container.tmdbApi.getTrendingMovies(tmdbKey) }
-                val t = async { container.tmdbApi.getTrendingTv(tmdbKey) }
-                val a = async { container.tmdbApi.getPopularAnime(tmdbKey) }
-                val top = async { container.tmdbApi.getTopRatedMovies(tmdbKey) }
-                trendingMovies = m.await()
-                trendingTv = t.await()
-                popularAnime = a.await()
-                topMovies = top.await()
+                container.catalogCurator.loadDynamicCatalog(
+                    apiKey = tmdbKey,
+                    category = activeCategory,
+                    manualOffset = rotationOffset
+                )
+            }.onSuccess { payload ->
+                container.cachedDynamicCatalogs[cacheKey] = payload
+                catalog = payload
+                heroIdx = 0
             }.onFailure { err ->
                 error = err.message ?: "Impossible de charger le catalogue TMDB"
             }
@@ -110,14 +162,53 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(settings?.tmdbApiKey) {
-        val key = settings?.tmdbApiKey.orEmpty()
-        if (key.isNotBlank() && trendingMovies.isEmpty()) {
-            loadCatalog(key)
+    LaunchedEffect(cacheKey, tmdbKey) {
+        if (tmdbKey.isNotBlank()) {
+            loadCatalog(forceRefresh = false)
         }
     }
 
-    val heroItem = trendingMovies.firstOrNull() ?: trendingTv.firstOrNull()
+    val heroPool = catalog?.heroPool.orEmpty()
+    val safeHeroIdx = if (heroPool.isNotEmpty()) heroIdx % heroPool.size else 0
+    val heroItem = heroPool.getOrNull(safeHeroIdx)
+
+    LaunchedEffect(heroPool.size, activeCategory, rotationOffset) {
+        if (heroPool.size <= 1) return@LaunchedEffect
+        while (true) {
+            delay(9000L)
+            heroIdx = (heroIdx + 1) % heroPool.size
+        }
+    }
+
+    val heroRankInTopTen = remember(heroItem, catalog?.topTenToday) {
+        val current = heroItem ?: return@remember null
+        val list = catalog?.topTenToday ?: return@remember null
+        val idx = list.indexOfFirst { it.id == current.id && it.mediaType == current.mediaType }
+        if (idx >= 0) idx + 1 else null
+    }
+
+    fun toggleFavorite(item: MediaItem) {
+        scope.launch {
+            val key = item.uniqueKey
+            if (key in favoriteKeys) {
+                container.database.favoriteDao().deleteByKey(key)
+            } else {
+                container.database.favoriteDao().upsert(
+                    FavoriteEntity(
+                        key = key,
+                        tmdbId = item.id,
+                        mediaType = item.mediaType.name,
+                        title = item.title,
+                        posterPath = item.posterPath,
+                        backdropPath = item.backdropPath,
+                        year = item.releaseYear,
+                        rating = item.voteAverage
+                    )
+                )
+            }
+        }
+    }
+
     val horizontalPad = glassPaddingForTv(isTv)
 
     Box(
@@ -127,130 +218,267 @@ fun HomeScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = if (isTv) 44.dp else 118.dp),
-            verticalArrangement = Arrangement.spacedBy(28.dp)
+            contentPadding = PaddingValues(bottom = if (isTv) 44.dp else 104.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
-            // Hero plein écran immersif style Apple TV+ (en-tête épuré : titre + orbe Actualiser uniquement)
+            // 1. Billboard Hero plein écran style Netflix + Header GEMIO / Recherche / Propose-moi / Catégories
             if (heroItem != null) {
-                item(key = "hero_${heroItem.uniqueKey}") {
-                    ImmersiveHeroHeader(
-                        item = heroItem,
+                item(key = "netflix_hero") {
+                    NetflixHeroBillboard(
+                        hero = heroItem,
+                        heroPool = heroPool,
+                        activeIndex = safeHeroIdx,
+                        heroRankInTopTen = heroRankInTopTen,
+                        activeCategory = activeCategory,
+                        isFavorite = heroItem.uniqueKey in favoriteKeys,
                         horizontalPad = horizontalPad,
                         isTv = isTv,
-                        onRefresh = { loadCatalog(settings?.tmdbApiKey.orEmpty()) },
-                        onOpen = { onOpenDetail(heroItem.id, heroItem.mediaType) }
+                        onSelectCategory = { cat ->
+                            activeCategoryName = cat.name
+                            heroIdx = 0
+                        },
+                        onSelectSlide = { idx -> heroIdx = idx },
+                        onOpenSearch = onOpenSearch,
+                        onOpenRecommender = onOpenRecommender,
+                        onOpenDetail = { onOpenDetail(heroItem.id, heroItem.mediaType) },
+                        onToggleFavorite = { toggleFavorite(heroItem) }
                     )
                 }
             } else {
-                // En-tête sobre si aucun catalogue chargé
-                item(key = "header_plain") {
-                    Row(
+                item(key = "netflix_header_plain") {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(start = horizontalPad, end = horizontalPad, top = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(top = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Gemio",
-                            fontSize = 32.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.6).sp,
-                            color = Color.White
+                        NetflixTopBarRow(
+                            horizontalPad = horizontalPad,
+                            onLogoClick = { activeCategoryName = CatalogCategory.ALL.name },
+                            onOpenSearch = onOpenSearch,
+                            onOpenRecommender = onOpenRecommender
                         )
-                        if (settings?.isTmdbConfigured == true) {
-                            LiquidGlassOrb(
-                                onClick = { loadCatalog(settings?.tmdbApiKey.orEmpty()) },
-                                size = 42.dp
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Actualiser", tint = Color.White, modifier = Modifier.size(20.dp))
-                            }
-                        }
+                        CategoryFilterPillsRow(
+                            activeCategory = activeCategory,
+                            horizontalPad = horizontalPad,
+                            onSelectCategory = { activeCategoryName = it.name }
+                        )
                     }
                 }
             }
 
-            // Carte d'accueil sobre si ni TorBox/AllDebrid ni TMDB ne sont encore configurés
+            // 2. Carte configuration si clés TMDB ou débrideur absentes
             if (settings != null && (!settings!!.isTmdbConfigured || !settings!!.hasAnyDebridConfigured)) {
                 item(key = "onboarding_card") {
-                    ContentSurfaceCard(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = horizontalPad),
-                        containerColor = GemioColors.SurfaceGrouped
+                            .padding(horizontal = horizontalPad)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xFF1A1316), Color(0xFF16161E), Color(0xFF14141A))
+                                )
+                            )
+                            .border(1.dp, GemioColors.NetflixRed.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                text = "Bienvenue sur Gemio",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            Text(
-                                text = buildString {
-                                    append("Configurez vos clés personnelles dans Réglages (stockage chiffré Android Keystore) :")
-                                    if (!settings!!.hasAnyDebridConfigured) append("\n• Clé API TorBox et/ou AllDebrid (Option B souveraine)")
-                                    if (!settings!!.isTmdbConfigured) append("\n• Clé API TMDB (catalogue Films, Séries & Animés)")
-                                    append("\n• Facultatif : Trakt, Addons Stremio")
-                                },
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                                color = GemioColors.TextSecondary
-                            )
-                            LiquidGlassButton(
-                                onClick = onOpenSettings,
-                                primary = true,
-                                accentColor = Color.White
-                            ) {
-                                Icon(Icons.Rounded.Settings, contentDescription = null, tint = Color.Black)
-                                Text("Configurer Gemio", color = Color.Black, fontWeight = FontWeight.SemiBold)
-                            }
+                        Text(
+                            text = "CONFIGURATION REQUISE",
+                            color = GemioColors.NetflixRedSoft,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.8.sp
+                        )
+                        Text(
+                            text = "Connectez TMDB + TorBox ou AllDebrid pour débloquer le catalogue temps réel",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = buildString {
+                                append("Vos clés sont chiffrées localement (Android Keystore) :")
+                                if (!settings!!.isTmdbConfigured) append("\n• Clé API TMDB (catalogue rotatif & recommandations)")
+                                if (!settings!!.hasAnyDebridConfigured) append("\n• Clé API TorBox et/ou AllDebrid")
+                            },
+                            color = GemioColors.TextSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        )
+                        Button(
+                            onClick = onOpenSettings,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Configurer mes clés", fontWeight = FontWeight.ExtraBold)
                         }
-                    }
-                }
-            }
-
-            if (loading) {
-                item(key = "loading") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 36.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
                     }
                 }
             }
 
             if (error != null) {
-                item(key = "error") {
-                    ContentSurfaceCard(
+                item(key = "error_banner") {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = horizontalPad),
-                        borderColor = GemioColors.RoseDanger.copy(alpha = 0.45f)
+                            .padding(horizontal = horizontalPad)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(GemioColors.NetflixRed.copy(alpha = 0.16f))
+                            .border(1.dp, GemioColors.NetflixRed.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Impossible de charger le catalogue", color = GemioColors.RoseDanger, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                            Text(error.orEmpty(), color = GemioColors.TextSecondary, fontSize = 14.sp)
-                            LiquidGlassButton(onClick = { loadCatalog(settings?.tmdbApiKey.orEmpty()) }) {
-                                Text("Réessayer", color = Color.White)
+                        Text(
+                            text = error.orEmpty(),
+                            color = Color(0xFFFFB4B8),
+                            fontSize = 13.sp
+                        )
+                        OutlinedButton(
+                            onClick = { loadCatalog(forceRefresh = true) },
+                            border = BorderStroke(1.dp, Color(0x38FFFFFF)),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("Réessayer", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // 3. Bandeau « Vous ne savez pas quoi regarder ? » + Rotation dynamique du catalogue
+            if (tmdbKey.isNotBlank()) {
+                item(key = "dynamic_rotation_bar") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = horizontalPad)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(GemioColors.SurfaceGrouped)
+                            .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(18.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(GemioColors.NetflixRed.copy(alpha = 0.18f))
+                                    .border(1.dp, GemioColors.NetflixRed.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Casino,
+                                    contentDescription = null,
+                                    tint = GemioColors.NetflixRedSoft,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Vous ne savez pas quoi regarder ?",
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${catalog?.rotationLabel ?: "Catalogue dynamique"} · Change auto ou en 1 clic",
+                                    color = GemioColors.TextMuted,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { rotationOffset += 1 },
+                                enabled = !loading,
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, Color(0x22FFFFFF)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color(0x14FFFFFF),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                if (loading) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Nouvelle sélection",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Button(
+                                onClick = onOpenRecommender,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = GemioColors.NetflixRed,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Propose-moi",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // Reprendre la lecture
+            if (loading && catalog == null) {
+                item(key = "initial_loading") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 44.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = GemioColors.NetflixRed, strokeWidth = 3.dp)
+                    }
+                }
+            }
+
+            // 4. Reprendre la lecture
             if (recentProgress.isNotEmpty()) {
                 item(key = "continue_watching") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SectionHeader("Reprendre la lecture", horizontalPad)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SectionHeader("Reprendre avec votre profil", null, horizontalPad)
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = horizontalPad),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(recentProgress, key = { it.key }) { entry ->
                                 ContinueWatchingCard(
@@ -263,11 +491,14 @@ fun HomeScreen(
                 }
             }
 
-            if (trendingMovies.isNotEmpty()) {
-                item(key = "row_movies") {
-                    MediaRowSection(
-                        title = "Films du moment",
-                        items = trendingMovies,
+            // 5. Top 10 monumental façon Netflix
+            val topTen = catalog?.topTenToday.orEmpty()
+            if (topTen.isNotEmpty()) {
+                item(key = "top_ten_${activeCategory.name}_${catalog?.seedUsed}") {
+                    TopTenShelf(
+                        title = activeCategory.topTenTitle,
+                        subtitle = "Mis à jour quotidiennement selon l’audience mondiale",
+                        items = topTen,
                         horizontalPad = horizontalPad,
                         isTv = isTv,
                         onOpenDetail = onOpenDetail
@@ -275,39 +506,26 @@ fun HomeScreen(
                 }
             }
 
-            if (trendingTv.isNotEmpty()) {
-                item(key = "row_tv") {
-                    MediaRowSection(
-                        title = "Séries tendances",
-                        items = trendingTv,
-                        horizontalPad = horizontalPad,
-                        isTv = isTv,
-                        onOpenDetail = onOpenDetail
-                    )
-                }
-            }
-
-            if (popularAnime.isNotEmpty()) {
-                item(key = "row_anime") {
-                    MediaRowSection(
-                        title = "Animés populaires",
-                        items = popularAnime,
-                        horizontalPad = horizontalPad,
-                        isTv = isTv,
-                        onOpenDetail = onOpenDetail
-                    )
-                }
-            }
-
-            if (topMovies.isNotEmpty()) {
-                item(key = "row_top") {
-                    MediaRowSection(
-                        title = "Grands classiques",
-                        items = topMovies,
-                        horizontalPad = horizontalPad,
-                        isTv = isTv,
-                        onOpenDetail = onOpenDetail
-                    )
+            // 6. Collections éditoriales dynamiques rotatives
+            val shelves = catalog?.shelves.orEmpty()
+            items(
+                items = shelves,
+                key = { shelf -> "${shelf.id}:${catalog?.seedUsed}" }
+            ) { shelf ->
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(shelf.title, shelf.subtitle, horizontalPad)
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = horizontalPad),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(shelf.items, key = { "${shelf.id}:${it.uniqueKey}" }) { media ->
+                            PosterCard(
+                                item = media,
+                                width = if (isTv) 154.dp else 128.dp,
+                                onClick = { onOpenDetail(media.id, media.mediaType) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -315,16 +533,130 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ImmersiveHeroHeader(
-    item: MediaItem,
+private fun NetflixTopBarRow(
+    horizontalPad: Dp,
+    onLogoClick: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenRecommender: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPad),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Wordmark cinéma GEMIO rouge Netflix
+        Text(
+            text = "GEMIO",
+            color = GemioColors.NetflixRed,
+            fontSize = 26.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 1.6.sp,
+            modifier = Modifier.clickable(onClick = onLogoClick)
+        )
+
+        // Barre de recherche en haut (toujours accessible en 1 tap)
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(40.dp)
+                .clip(CircleShape)
+                .background(Color(0x990D0D12))
+                .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                .clickable(onClick = onOpenSearch)
+                .padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "Rechercher",
+                tint = Color(0xB3FFFFFF),
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "Rechercher un titre…",
+                color = Color(0x88FFFFFF),
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // Bouton rond rouge « Propose-moi »
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(GemioColors.NetflixRed)
+                .clickable(onClick = onOpenRecommender),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Casino,
+                contentDescription = "Propose-moi un titre",
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CategoryFilterPillsRow(
+    activeCategory: CatalogCategory,
+    horizontalPad: Dp,
+    onSelectCategory: (CatalogCategory) -> Unit
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = horizontalPad),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(CatalogCategory.entries) { cat ->
+            val selected = cat == activeCategory
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (selected) Color.White else Color(0x6616161F))
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) Color.White else Color(0x26FFFFFF),
+                        shape = CircleShape
+                    )
+                    .clickable { onSelectCategory(cat) }
+                    .padding(horizontal = 15.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = cat.label,
+                    color = if (selected) Color.Black else Color(0xDBFFFFFF),
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetflixHeroBillboard(
+    hero: MediaItem,
+    heroPool: List<MediaItem>,
+    activeIndex: Int,
+    heroRankInTopTen: Int?,
+    activeCategory: CatalogCategory,
+    isFavorite: Boolean,
     horizontalPad: Dp,
     isTv: Boolean,
-    onRefresh: () -> Unit,
-    onOpen: () -> Unit
+    onSelectCategory: (CatalogCategory) -> Unit,
+    onSelectSlide: (Int) -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenRecommender: () -> Unit,
+    onOpenDetail: () -> Unit,
+    onToggleFavorite: () -> Unit
 ) {
     val context = LocalContext.current
-    val backdropUrl = item.backdropUrl
-    val heroHazeState = rememberHazeState()
+    val backdropUrl = hero.backdropUrl ?: hero.posterUrl
     val request = remember(backdropUrl) {
         if (backdropUrl.isNullOrBlank()) null
         else ImageRequest.Builder(context).data(backdropUrl).crossfade(true).build()
@@ -333,151 +665,255 @@ private fun ImmersiveHeroHeader(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (isTv) 430.dp else 460.dp)
+            .height(if (isTv) 470.dp else 520.dp)
+            .background(Color(0xFF0E0E13))
     ) {
+        if (request != null) {
+            AsyncImage(
+                model = request,
+                contentDescription = hero.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Vignettes cinéma Netflix (haut + bas + gauche)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(170.dp)
+                .background(NetflixTopScrim)
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(state = heroHazeState)
+                .background(NetflixLeftScrim)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(NetflixBottomScrim)
+        )
+
+        // Header fixe visuellement au sommet du Hero
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(top = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (request != null) {
-                AsyncImage(
-                    model = request,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(130.dp)
-                    .background(HeroTopScrim)
+            NetflixTopBarRow(
+                horizontalPad = horizontalPad,
+                onLogoClick = { onSelectCategory(CatalogCategory.ALL) },
+                onOpenSearch = onOpenSearch,
+                onOpenRecommender = onOpenRecommender
             )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(HeroBottomScrim)
+            CategoryFilterPillsRow(
+                activeCategory = activeCategory,
+                horizontalPad = horizontalPad,
+                onSelectCategory = onSelectCategory
             )
         }
 
-        // En-tête épuré iOS 26 : Gemio à gauche, simple orbe Actualiser à droite (sans popup réseau encombrante)
-        CompositionLocalProvider(LocalHazeState provides heroHazeState) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = horizontalPad, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Gemio",
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.7).sp,
-                    color = Color.White
-                )
-
-                LiquidGlassOrb(
-                    onClick = onRefresh,
-                    size = 42.dp,
-                    variant = GlassVariant.CLEAR
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Actualiser", tint = Color.White, modifier = Modifier.size(19.dp))
-                }
-            }
-        }
-
-        // Contenu Hero en bas : typographie cinéma épurée + 1 seul CTA proéminent blanc pur
+        // Contenu éditorial Hero en bas
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = horizontalPad, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = horizontalPad, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val meta = listOfNotNull(
-                "À la une",
-                item.mediaType.labelFr,
-                item.releaseYear,
-                if (item.voteAverage > 0) "★ %.1f".format(item.voteAverage) else null
-            ).joinToString(" · ")
+            // Badges TOP 10 + Type + Année + Note
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (heroRankInTopTen != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(GemioColors.NetflixRed)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "TOP 10 · N° $heroRankInTopTen AUJOURD’HUI",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.4.sp
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0x28FFFFFF))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = hero.mediaType.labelFr,
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (!hero.releaseYear.isNullOrBlank()) {
+                    Text(
+                        text = hero.releaseYear,
+                        color = Color(0xD9FFFFFF),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (hero.voteAverage > 0.0) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Star,
+                            contentDescription = null,
+                            tint = GemioColors.AmberWarn,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "%.1f".format(hero.voteAverage),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
             Text(
-                text = meta.uppercase(),
-                color = GemioColors.TextSecondary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.8.sp
-            )
-            Text(
-                text = item.title,
-                fontSize = if (isTv) 34.sp else 28.sp,
-                lineHeight = if (isTv) 40.sp else 33.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.5).sp,
+                text = hero.title,
                 color = Color.White,
+                fontSize = if (isTv) 36.sp else 30.sp,
+                lineHeight = if (isTv) 40.sp else 34.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.6).sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (item.overview.isNotBlank()) {
+
+            if (hero.overview.isNotBlank()) {
                 Text(
-                    text = item.overview,
+                    text = hero.overview,
+                    color = Color(0xD1FFFFFF),
                     fontSize = 14.sp,
-                    lineHeight = 19.sp,
-                    color = GemioColors.TextSecondary,
+                    lineHeight = 20.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.height(4.dp))
-            LiquidGlassButton(
-                onClick = onOpen,
-                primary = true,
-                accentColor = Color.White,
-                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp)
+
+            // Boutons Netflix : Lecture + Sources & Infos + Ma Liste
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.Black, modifier = Modifier.size(20.dp))
-                Text("Voir les sources", color = Color.Black, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Button(
+                    onClick = onOpenDetail,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = Color.Black
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 11.dp)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Lecture", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                }
+
+                OutlinedButton(
+                    onClick = onOpenDetail,
+                    border = BorderStroke(1.dp, Color(0x26FFFFFF)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color(0x33FFFFFF),
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)
+                ) {
+                    Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Infos", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
+
+                OutlinedButton(
+                    onClick = onToggleFavorite,
+                    border = BorderStroke(1.dp, Color(0x2BFFFFFF)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color(0x8C000000),
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 11.dp)
+                ) {
+                    Icon(
+                        if (isFavorite) Icons.Rounded.Check else Icons.Rounded.BookmarkBorder,
+                        contentDescription = null,
+                        tint = if (isFavorite) GemioColors.EmeraldCache else Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (isFavorite) "Ma Liste" else "+ Ma Liste",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // Indicateurs de carrousel Netflix
+            if (heroPool.size > 1) {
+                Row(
+                    modifier = Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    heroPool.forEachIndexed { idx, _ ->
+                        val active = idx == activeIndex
+                        Box(
+                            modifier = Modifier
+                                .height(4.dp)
+                                .width(if (active) 26.dp else 10.dp)
+                                .clip(CircleShape)
+                                .background(if (active) GemioColors.NetflixRed else Color(0x55FFFFFF))
+                                .clickable { onSelectSlide(idx) }
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SectionHeader(title: String, horizontalPad: Dp) {
-    Text(
-        text = title,
-        fontSize = 20.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.25).sp,
-        color = Color.White,
-        modifier = Modifier.padding(horizontal = horizontalPad)
-    )
-}
-
-@Composable
-private fun MediaRowSection(
-    title: String,
-    items: List<MediaItem>,
-    horizontalPad: Dp,
-    isTv: Boolean,
-    onOpenDetail: (Int, MediaType) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionHeader(title, horizontalPad)
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = horizontalPad),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            items(items, key = { it.uniqueKey }) { media ->
-                PosterCard(
-                    item = media,
-                    width = if (isTv) 156.dp else 130.dp,
-                    onClick = { onOpenDetail(media.id, media.mediaType) }
-                )
-            }
+private fun SectionHeader(title: String, subtitle: String?, horizontalPad: Dp) {
+    Column(
+        modifier = Modifier.padding(horizontal = horizontalPad),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = title,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.25).sp,
+            color = Color.White
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                color = GemioColors.TextMuted
+            )
         }
     }
 }

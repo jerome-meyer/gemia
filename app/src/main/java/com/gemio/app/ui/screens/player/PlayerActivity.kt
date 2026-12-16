@@ -112,6 +112,8 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_BACKDROP = "extra_backdrop"
         private const val EXTRA_SEASON = "extra_season"
         private const val EXTRA_EPISODE = "extra_episode"
+        private const val EXTRA_TRAKT_SEASON = "extra_trakt_season"
+        private const val EXTRA_TRAKT_EPISODE = "extra_trakt_episode"
         private const val EXTRA_START_POS = "extra_start_pos"
         private const val EXTRA_HASH = "extra_hash"
         private const val EXTRA_FILE_ID = "extra_file_id"
@@ -128,6 +130,8 @@ class PlayerActivity : ComponentActivity() {
             backdropPath: String? = null,
             season: Int? = null,
             episode: Int? = null,
+            traktSeason: Int? = season,
+            traktEpisode: Int? = episode,
             startPositionMs: Long = 0L,
             infoHash: String? = null,
             fileId: Int? = null
@@ -142,6 +146,8 @@ class PlayerActivity : ComponentActivity() {
             putExtra(EXTRA_BACKDROP, backdropPath)
             if (season != null) putExtra(EXTRA_SEASON, season)
             if (episode != null) putExtra(EXTRA_EPISODE, episode)
+            if (traktSeason != null) putExtra(EXTRA_TRAKT_SEASON, traktSeason)
+            if (traktEpisode != null) putExtra(EXTRA_TRAKT_EPISODE, traktEpisode)
             putExtra(EXTRA_START_POS, startPositionMs)
             putExtra(EXTRA_HASH, infoHash)
             if (fileId != null) putExtra(EXTRA_FILE_ID, fileId)
@@ -172,6 +178,8 @@ class PlayerActivity : ComponentActivity() {
         val backdropPath = intent.getStringExtra(EXTRA_BACKDROP)
         val season = if (intent.hasExtra(EXTRA_SEASON)) intent.getIntExtra(EXTRA_SEASON, 1) else null
         val episode = if (intent.hasExtra(EXTRA_EPISODE)) intent.getIntExtra(EXTRA_EPISODE, 1) else null
+        val traktSeason = if (intent.hasExtra(EXTRA_TRAKT_SEASON)) intent.getIntExtra(EXTRA_TRAKT_SEASON, season ?: 1) else season
+        val traktEpisode = if (intent.hasExtra(EXTRA_TRAKT_EPISODE)) intent.getIntExtra(EXTRA_TRAKT_EPISODE, episode ?: 1) else episode
         val startPositionMs = intent.getLongExtra(EXTRA_START_POS, 0L)
         val infoHash = intent.getStringExtra(EXTRA_HASH)
         val fileId = if (intent.hasExtra(EXTRA_FILE_ID)) intent.getIntExtra(EXTRA_FILE_ID, -1) else null
@@ -193,6 +201,20 @@ class PlayerActivity : ComponentActivity() {
                     .setPreferredTextLanguages("fre", "fra", "fr", "eng", "en")
                     .build()
                 trackSelectionParameters = trackParams
+                if (startPositionMs > 5_000L) {
+                    var resumeChecked = false
+                    addListener(object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_READY && !resumeChecked) {
+                                resumeChecked = true
+                                val d = this@apply.duration
+                                if (d > 0L && startPositionMs >= (d * 0.95).toLong()) {
+                                    this@apply.seekTo(0L)
+                                }
+                            }
+                        }
+                    })
+                }
                 setMediaItem(MediaItem.fromUri(streamUrl))
                 prepare()
                 if (startPositionMs > 5_000L) {
@@ -235,16 +257,54 @@ class PlayerActivity : ComponentActivity() {
                     val settings = container.settingsRepository.getCurrentSettings()
                     if (settings.isTraktConnected) {
                         val pct = ((pos.toFloat() / dur.toFloat()) * 100f).coerceIn(0f, 100f)
-                        container.traktApi.scrobble(
+                        var activeToken = settings.traktAccessToken
+                        val nowMs = System.currentTimeMillis()
+                        val isExpiredSoon = settings.traktExpiresAt in 1L..(nowMs + 60_000L)
+
+                        suspend fun tryRefreshToken(): String? {
+                            if (settings.traktRefreshToken.isBlank() || settings.traktClientSecret.isBlank()) return null
+                            val refreshed = container.traktApi.refreshAccessToken(
+                                clientId = settings.traktClientId,
+                                clientSecret = settings.traktClientSecret,
+                                refreshToken = settings.traktRefreshToken
+                            ).getOrNull() ?: return null
+                            container.settingsRepository.saveTraktTokens(
+                                accessToken = refreshed.accessToken,
+                                refreshToken = refreshed.refreshToken,
+                                expiresAt = (refreshed.createdAt + refreshed.expiresIn) * 1000L,
+                                username = settings.traktUsername
+                            )
+                            return refreshed.accessToken
+                        }
+
+                        if (isExpiredSoon) {
+                            tryRefreshToken()?.let { activeToken = it }
+                        }
+
+                        val status = container.traktApi.scrobble(
                             clientId = settings.traktClientId,
-                            accessToken = settings.traktAccessToken,
+                            accessToken = activeToken,
                             action = scrobbleAction,
                             mediaType = mediaType,
                             tmdbId = tmdbId,
-                            season = season,
-                            episode = episode,
+                            season = traktSeason,
+                            episode = traktEpisode,
                             progressPercent = pct
                         )
+                        if (status == 401 && !isExpiredSoon) {
+                            tryRefreshToken()?.let { freshToken ->
+                                container.traktApi.scrobble(
+                                    clientId = settings.traktClientId,
+                                    accessToken = freshToken,
+                                    action = scrobbleAction,
+                                    mediaType = mediaType,
+                                    tmdbId = tmdbId,
+                                    season = traktSeason,
+                                    episode = traktEpisode,
+                                    progressPercent = pct
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -272,13 +332,37 @@ class PlayerActivity : ComponentActivity() {
         val player = exoPlayer
         if (player != null) {
             when (keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_DPAD_CENTER -> {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
+                    if (player.isPlaying) player.pause() else player.play()
                     showControlsTrigger?.invoke()
+                    return true
                 }
-                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    player.play()
                     showControlsTrigger?.invoke()
+                    return true
                 }
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    player.pause()
+                    showControlsTrigger?.invoke()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    val max = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                    player.seekTo((player.currentPosition + 10_000L).coerceAtMost(max))
+                    showControlsTrigger?.invoke()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                    showControlsTrigger?.invoke()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
                     showControlsTrigger?.invoke()
                 }
             }
@@ -319,6 +403,7 @@ private fun GemioPlayerScreen(
     var isPlaying by remember { mutableStateOf(player.isPlaying) }
     var isBuffering by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(0L) }
+    var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -596,12 +681,21 @@ private fun GemioPlayerScreen(
                 ) {
                     Column {
                         val safeDuration = durationMs.coerceAtLeast(1L)
+                        val displayedPositionMs = scrubPositionMs ?: positionMs
                         Slider(
-                            value = positionMs.coerceIn(0L, safeDuration).toFloat(),
+                            value = displayedPositionMs.coerceIn(0L, safeDuration).toFloat(),
+                            enabled = durationMs > 0L,
                             onValueChange = { newVal ->
                                 touchControls()
-                                positionMs = newVal.toLong()
-                                player.seekTo(newVal.toLong())
+                                scrubPositionMs = newVal.toLong()
+                            },
+                            onValueChangeFinished = {
+                                val target = scrubPositionMs
+                                if (target != null) {
+                                    player.seekTo(target)
+                                    positionMs = target
+                                }
+                                scrubPositionMs = null
                             },
                             valueRange = 0f..safeDuration.toFloat(),
                             colors = SliderDefaults.colors(
@@ -615,7 +709,7 @@ private fun GemioPlayerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(formatTime(positionMs), color = GemioColors.TextPrimary, fontSize = 12.sp)
+                            Text(formatTime(displayedPositionMs), color = GemioColors.TextPrimary, fontSize = 12.sp)
                             Text(formatTime(durationMs), color = GemioColors.TextSecondary, fontSize = 12.sp)
                         }
                     }

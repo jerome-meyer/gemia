@@ -1,5 +1,5 @@
 import type { TorBoxFile, TorBoxTorrent, TorBoxUser } from '../types/models.ts';
-import { proxyFetch } from './proxyFetch.ts';
+import { isUsingBuiltInLocalProxy, proxyFetch } from './proxyFetch.ts';
 
 const BASE = 'https://api.torbox.app/v1/api';
 const VIDEO_EXTS = new Set(['mkv', 'mp4', 'avi', 'mov', 'm4v', 'webm', 'ts', 'm2ts']);
@@ -65,13 +65,19 @@ export async function checkTorBoxCached(apiKey: string, hashes: string[]): Promi
     const url = new URL(`${BASE}/torrents/checkcached`);
     url.searchParams.set('format', 'object');
     url.searchParams.set('list_files', 'false');
-    chunk.forEach((h) => url.searchParams.append('hash', h));
+    // L'API TorBox attend UN seul paramètre `hash` séparé par des virgules
+    // (un `hash=` répété ne vérifie que le dernier élément du lot).
+    url.searchParams.set('hash', chunk.join(','));
     try {
       const res = await torBoxJson<{ data?: unknown }>(url.toString(), apiKey);
       const data = res.data;
       if (data && typeof data === 'object' && !Array.isArray(data)) {
         for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
-          if (v === true || (v && typeof v === 'object')) {
+          const isPresent =
+            v === true ||
+            (Array.isArray(v) && v.length > 0) ||
+            (Boolean(v) && typeof v === 'object' && !Array.isArray(v));
+          if (isPresent) {
             cached.add(k.toLowerCase());
           }
         }
@@ -191,11 +197,18 @@ export async function requestTorBoxDownloadLink(
   fileId: number,
 ): Promise<string> {
   const url = new URL(`${BASE}/torrents/requestdl`);
-  url.searchParams.set('token', apiKey.trim());
+  const useBuiltInProxy = isUsingBuiltInLocalProxy();
+  if (!useBuiltInProxy) {
+    url.searchParams.set('token', apiKey.trim());
+  }
   url.searchParams.set('torrent_id', String(torrentId));
   url.searchParams.set('file_id', String(fileId));
   url.searchParams.set('zip_link', 'false');
-  const res = await torBoxJson<{ data?: string; detail?: string }>(url.toString(), apiKey);
+  const res = await torBoxJson<{ data?: string; detail?: string }>(
+    url.toString(),
+    apiKey,
+    useBuiltInProxy ? { headers: { 'x-torbox-token': apiKey.trim() } } : {},
+  );
   if (!res.data || !res.data.startsWith('http')) {
     throw new Error(res.detail || 'Lien de streaming TorBox introuvable');
   }
@@ -226,20 +239,48 @@ export function selectBestVideoFile(
   }
 
   if (season != null && episode != null) {
-    const patterns = [
+    const explicitPatterns = [
       new RegExp(`S0?${season}[ ._\\-]?E0?${episode}\\b`, 'i'),
       new RegExp(`\\b${season}x0?${episode}\\b`, 'i'),
-      new RegExp(`\\bE0?${episode}\\b`, 'i'),
+      new RegExp(`\\bS0?${season}[ ._\\-]+(?:-\\s*)?0?${episode}\\b`, 'i'),
+      new RegExp(
+        `(?:Season\\s*0?${season}|${season}(?:st|nd|rd|th)\\s+Season)[^\\n/]*?(?: - |E|Ep\\.?\\s?)0?${episode}\\b`,
+        'i',
+      ),
     ];
-    for (const p of patterns) {
+    for (const p of explicitPatterns) {
       const m = pool.find((f) => p.test(f.name));
       if (m) return m;
+    }
+
+    const seasonFolder = new RegExp(`(?:\\bS0?${season}\\b|Season\\s*0?${season}\\b)`, 'i');
+    const epOnly = [
+      new RegExp(`\\bE0?${episode}\\b`, 'i'),
+      new RegExp(`(?: - |Episode |Ep\\.?\\s?)0?${episode}(?:v\\d)?\\b`, 'i'),
+    ];
+    const inFolder = pool.filter((f) => seasonFolder.test(f.name));
+    if (inFolder.length > 0) {
+      for (const p of epOnly) {
+        const m = inFolder.find((f) => p.test(f.shortName) || p.test(f.name));
+        if (m) return m;
+      }
     }
   }
 
   if (preferredFileIdx != null && preferredFileIdx >= 0 && preferredFileIdx < files.length) {
     const cand = files[preferredFileIdx];
     if (pool.includes(cand)) return cand;
+  }
+
+  if (episode != null) {
+    const epFallback = [
+      new RegExp(`\\bE0?${episode}\\b`, 'i'),
+      new RegExp(`(?: - |Episode |Ep\\.?\\s?)0?${episode}(?:v\\d)?\\b`, 'i'),
+    ];
+    for (const p of epFallback) {
+      const m = pool.find((f) => p.test(f.name));
+      if (m) return m;
+    }
   }
 
   return pool.reduce((best, cur) => (cur.sizeBytes > best.sizeBytes ? cur : best), pool[0]);

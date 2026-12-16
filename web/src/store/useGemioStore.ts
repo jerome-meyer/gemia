@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DEFAULT_TORRENTIO_URL } from '../api/stremio.ts';
 import type {
   AppSettings,
+  DebridProvider,
   MediaItem,
   StremioAddonConfig,
   WatchProgressEntry,
@@ -14,10 +15,21 @@ const KEYS = {
   progress: 'gemio_web_progress_v1',
 };
 
+const TRIMMED_STRING_KEYS: (keyof AppSettings)[] = [
+  'torBoxApiKey',
+  'allDebridApiKey',
+  'tmdbApiKey',
+  'traktClientId',
+  'traktClientSecret',
+  'traktAccessToken',
+  'traktRefreshToken',
+  'corsProxyUrl',
+];
+
 export const DEFAULT_SETTINGS: AppSettings = {
+  debridProvider: 'torbox',
   torBoxApiKey: '',
   allDebridApiKey: '',
-  preferredDebrid: 'TORBOX',
   tmdbApiKey: '',
   traktClientId: '',
   traktClientSecret: '',
@@ -28,7 +40,42 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoQualityByNetwork: true,
   requireFrOrEnSub: true,
   minResolution: 480,
+  corsProxyUrl: '',
 };
+
+/**
+ * Retourne le débrideur actif en tenant compte de la préférence et des clés configurées.
+ */
+export function resolveActiveDebridProvider(settings: AppSettings): DebridProvider {
+  if (settings.debridProvider === 'alldebrid' && settings.allDebridApiKey.trim()) {
+    return 'alldebrid';
+  }
+  if (settings.debridProvider === 'torbox' && settings.torBoxApiKey.trim()) {
+    return 'torbox';
+  }
+  if (settings.allDebridApiKey.trim() && !settings.torBoxApiKey.trim()) {
+    return 'alldebrid';
+  }
+  return settings.debridProvider;
+}
+
+export function getActiveDebridApiKey(settings: AppSettings): string {
+  const provider = resolveActiveDebridProvider(settings);
+  return provider === 'alldebrid'
+    ? settings.allDebridApiKey.trim()
+    : settings.torBoxApiKey.trim();
+}
+
+function sanitizeSettingsPatch(patch: Partial<AppSettings>): Partial<AppSettings> {
+  const cleaned: Partial<AppSettings> = { ...patch };
+  for (const key of TRIMMED_STRING_KEYS) {
+    const val = cleaned[key];
+    if (typeof val === 'string') {
+      (cleaned as Record<string, unknown>)[key] = val.trim();
+    }
+  }
+  return cleaned;
+}
 
 const DEFAULT_ADDONS: StremioAddonConfig[] = [
   {
@@ -61,10 +108,31 @@ function readArray<T>(key: string, fallback: T[]): T[] {
   }
 }
 
+/**
+ * Retourne la liste « Reprendre la lecture » dédupliquée (1 seule carte par film/série,
+ * correspondant au dernier épisode regardé) et sans les contenus déjà terminés (>= 95%).
+ */
+export function buildContinueWatchingList(progress: WatchProgressEntry[]): WatchProgressEntry[] {
+  const sorted = [...progress].sort((a, b) => b.updatedAt - a.updatedAt);
+  const seenMedia = new Set<string>();
+  const result: WatchProgressEntry[] = [];
+
+  for (const entry of sorted) {
+    const mediaKey = `${entry.mediaType}:${entry.tmdbId}`;
+    if (seenMedia.has(mediaKey)) continue;
+    seenMedia.add(mediaKey);
+    const ratio = entry.durationSec > 0 ? entry.positionSec / entry.durationSec : 0;
+    if (ratio >= 0.95 && entry.mediaType === 'MOVIE') continue;
+    result.push(entry);
+  }
+  return result;
+}
+
 export function useGemioStore() {
-  const [settings, setSettings] = useState<AppSettings>(() =>
-    readJson(KEYS.settings, DEFAULT_SETTINGS),
-  );
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    const loaded = readJson(KEYS.settings, DEFAULT_SETTINGS);
+    return { ...loaded, ...sanitizeSettingsPatch(loaded) };
+  });
   const [addons, setAddons] = useState<StremioAddonConfig[]>(() => {
     const loaded = readArray<StremioAddonConfig>(KEYS.addons, DEFAULT_ADDONS);
     if (!loaded.some((a) => a.baseUrl === DEFAULT_TORRENTIO_URL)) {
@@ -96,7 +164,8 @@ export function useGemioStore() {
   }, [progress]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
+    const cleaned = sanitizeSettingsPatch(patch);
+    setSettings((prev) => ({ ...prev, ...cleaned }));
   }, []);
 
   const toggleFavorite = useCallback((item: MediaItem) => {
@@ -116,9 +185,15 @@ export function useGemioStore() {
   const upsertProgress = useCallback((entry: WatchProgressEntry) => {
     setProgress((prev) => {
       const filtered = prev.filter((p) => p.key !== entry.key);
-      return [entry, ...filtered].slice(0, 30);
+      return [entry, ...filtered].slice(0, 60);
     });
   }, []);
+
+  const removeProgress = useCallback((key: string) => {
+    setProgress((prev) => prev.filter((p) => p.key !== key));
+  }, []);
+
+  const continueWatching = useMemo(() => buildContinueWatchingList(progress), [progress]);
 
   const addAddon = useCallback((addon: StremioAddonConfig) => {
     setAddons((prev) => {
@@ -146,7 +221,9 @@ export function useGemioStore() {
     toggleFavorite,
     isFavorite,
     progress,
+    continueWatching,
     upsertProgress,
+    removeProgress,
   };
 }
 

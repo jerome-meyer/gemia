@@ -18,14 +18,19 @@ import androidx.compose.ui.unit.sp
  *   légèrement ouvert sur les petites légendes (+0.02em)
  */
 object GemioColors {
-    // Content Layer — Deep Obsidian Cinema & Concentric Surfaces
-    val DeepVoid = Color(0xFF06070B)
-    val Midnight = Color(0xFF0E1018)
-    val SurfaceGrouped = Color(0xFF151720)
-    val SurfaceElevated = Color(0xFF1E212E)
-    val SurfaceInteractive = Color(0xFF282C3B)
-    val HairlineSeparator = Color(0x22FFFFFF)
+    // Content Layer — Deep Obsidian Cinema (Netflix + Apple OLED)
+    val DeepVoid = Color(0xFF0B0B0E)
+    val Midnight = Color(0xFF101015)
+    val SurfaceGrouped = Color(0xFF14141A)
+    val SurfaceElevated = Color(0xFF1B1B22)
+    val SurfaceInteractive = Color(0xFF262630)
+    val HairlineSeparator = Color(0x1FFFFFFF)
     val SubtleBorder = Color(0x1CFFFFFF)
+
+    // Netflix Cinema Brand Accents
+    val NetflixRed = Color(0xFFE50914)
+    val NetflixRedHover = Color(0xFFF40612)
+    val NetflixRedSoft = Color(0xFFFF4D57)
 
     // Functional Layer — iOS 26 Liquid Glass (tints fed into Haze RenderEffect)
     val GlassBase = Color(0x94141722)        // Regular glass tint (lets blurred color shine through!)
@@ -42,9 +47,9 @@ object GemioColors {
     val CyanGlow = Color(0xFF64D2FF)
     val ElectricBlue = Color(0xFF5AC8FA)
     val IndigoGlow = Color(0xFF7D7AFF)
-    val EmeraldCache = Color(0xFF30D158)
-    val AmberWarn = Color(0xFFFFD60A)
-    val RoseDanger = Color(0xFFFF453A)
+    val EmeraldCache = Color(0xFF2ECC71)
+    val AmberWarn = Color(0xFFF5C518)
+    val RoseDanger = Color(0xFFE50914)
 
     // Typography Vibrancy Labels
     val TextPrimary = Color(0xFFFFFFFF)

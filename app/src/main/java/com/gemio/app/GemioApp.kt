@@ -6,6 +6,10 @@ import com.gemio.app.core.network.BandwidthMonitor
 import com.gemio.app.core.network.NetworkModule
 import com.gemio.app.core.security.SecureVault
 import com.gemio.app.data.remote.AllDebridApi
+import com.gemio.app.data.remote.AnimeMetadataClient
+import com.gemio.app.data.remote.CatalogCategory
+import com.gemio.app.data.remote.CatalogCurator
+import com.gemio.app.data.remote.DynamicCatalogPayload
 import com.gemio.app.data.remote.StremioAddonClient
 import com.gemio.app.data.remote.TmdbApi
 import com.gemio.app.data.remote.TorBoxApi
@@ -26,10 +30,12 @@ class AppContainer(private val app: Application) {
     val database: GemioDatabase = GemioDatabase.create(app)
     val bandwidthMonitor: BandwidthMonitor = BandwidthMonitor(app)
 
-    val tmdbApi: TmdbApi = TmdbApi(okHttpClient)
+    val animeMetadataClient: AnimeMetadataClient = AnimeMetadataClient(okHttpClient)
+    val tmdbApi: TmdbApi = TmdbApi(okHttpClient, animeMetadataClient)
+    val catalogCurator: CatalogCurator = CatalogCurator(tmdbApi)
     val torBoxApi: TorBoxApi = TorBoxApi(okHttpClient)
     val allDebridApi: AllDebridApi = AllDebridApi(okHttpClient)
-    val stremioAddonClient: StremioAddonClient = StremioAddonClient(okHttpClient)
+    val stremioAddonClient: StremioAddonClient = StremioAddonClient(okHttpClient, animeMetadataClient)
     val traktApi: TraktApi = TraktApi(okHttpClient)
 
     val settingsRepository: SettingsRepository = SettingsRepository(
@@ -50,9 +56,21 @@ class AppContainer(private val app: Application) {
         downloadDao = database.downloadDao()
     )
 
-    // Cache mémoire léger pour les bandes de découverte (évite de recharger TMDB à chaque retour sur Recherche)
+    data class DynamicCatalogCacheKey(
+        val keySignature: Int,
+        val category: CatalogCategory,
+        val rotationOffset: Int
+    )
+
+    // Cache mémoire léger pour le catalogue dynamique rotatif (évite de recharger TMDB à chaque retour d'onglet)
+    val cachedDynamicCatalogs: MutableMap<DynamicCatalogCacheKey, DynamicCatalogPayload> =
+        java.util.concurrent.ConcurrentHashMap()
+
     @Volatile
     var cachedDiscoverShelves: List<Pair<String, List<com.gemio.app.domain.model.MediaItem>>> = emptyList()
+
+    @Volatile
+    var focusSearchOnOpen: Boolean = false
 }
 
 class GemioApp : Application() {

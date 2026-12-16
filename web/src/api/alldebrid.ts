@@ -1,292 +1,431 @@
-import type { AllDebridUser, TorBoxFile, TorBoxTorrent } from '../types/models.ts';
-import { selectBestVideoFile } from './torbox.ts';
+import type { AllDebridUser, DebridTorrent } from '../types/models.ts';
 import { proxyFetch } from './proxyFetch.ts';
 
-const BASE = 'https://api.alldebrid.com';
-const AGENT = 'Gemia';
+const BASE_V4 = 'https://api.alldebrid.com/v4';
+const BASE_V41 = 'https://api.alldebrid.com/v4.1';
+const VIDEO_EXTS = new Set(['mkv', 'mp4', 'avi', 'mov', 'm4v', 'webm', 'ts', 'm2ts']);
 
-interface UnlockedCandidate extends TorBoxFile {
-  lockedLink: string;
+export interface AllDebridFileEntry {
+  path: string;
+  shortName: string;
+  sizeBytes: number;
+  link: string;
 }
 
-async function allDebridJson<T = Record<string, unknown>>(
-  path: string,
+interface AllDebridRawNode {
+  n?: string;
+  s?: number;
+  l?: string;
+  e?: AllDebridRawNode[];
+}
+
+interface AllDebridApiResponse<T> {
+  status?: string;
+  data?: T;
+  error?: { code?: string; message?: string };
+}
+
+async function allDebridRequest<T>(
+  url: string,
   apiKey: string,
   init: RequestInit = {},
 ): Promise<T> {
-  const url = new URL(`${BASE}${path}`);
-  if (!url.searchParams.has('agent')) {
-    url.searchParams.set('agent', AGENT);
-  }
+  const key = apiKey.trim();
+  if (!key) throw new Error('Clé API AllDebrid vide');
+
   const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${apiKey.trim()}`);
-  const resp = await proxyFetch(url.toString(), { ...init, headers });
+  headers.set('Authorization', `Bearer ${key}`);
+
+  const resp = await proxyFetch(url, { ...init, headers });
   const text = await resp.text();
-  let parsed: { status?: string; data?: T; error?: { code?: string; message?: string } } | null = null;
+
+  let parsed: AllDebridApiResponse<T> | null = null;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(text) as AllDebridApiResponse<T>;
   } catch {
     parsed = null;
   }
-  if (!resp.ok || !parsed || parsed.status !== 'success') {
-    const msg = parsed?.error?.message || parsed?.error?.code || `HTTP ${resp.status}`;
+
+  if (!resp.ok || parsed?.status === 'error') {
+    const msg = parsed?.error?.message || `HTTP ${resp.status}`;
     throw new Error(`AllDebrid : ${msg}`);
   }
-  return (parsed.data ?? ({} as T));
+
+  return (parsed?.data ?? {}) as T;
+}
+
+/**
+ * Aplatit récursivement l'arbre de fichiers AllDebrid ({ n, s, l, e }) en liste de fichiers téléchargeables.
+ */
+export function flattenAllDebridFiles(
+  nodes: AllDebridRawNode[] | undefined,
+  prefix = '',
+): AllDebridFileEntry[] {
+  if (!Array.isArray(nodes)) return [];
+  const results: AllDebridFileEntry[] = [];
+
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    const name = String(node.n ?? '').trim();
+    const fullPath = prefix ? `${prefix}/${name}` : name;
+
+    if (Array.isArray(node.e) && node.e.length > 0) {
+      results.push(...flattenAllDebridFiles(node.e, fullPath));
+    } else if (typeof node.l === 'string' && node.l.startsWith('http')) {
+      results.push({
+        path: fullPath || name || 'video.mkv',
+        shortName: name || fullPath.split('/').pop() || 'video.mkv',
+        sizeBytes: Number(node.s ?? 0) || 0,
+        link: node.l,
+      });
+    }
+  }
+
+  return results;
 }
 
 export async function getAllDebridUser(apiKey: string): Promise<AllDebridUser> {
-  if (!apiKey.trim()) throw new Error('Clé API AllDebrid vide');
-  const data = await allDebridJson<{ user?: Record<string, unknown> }>('/v4/user', apiKey);
+  const data = await allDebridRequest<{
+    user?: {
+      username?: string;
+      email?: string;
+      isPremium?: boolean;
+      isTrial?: boolean;
+      premiumUntil?: number;
+    };
+  }>(`${BASE_V4}/user`, apiKey);
+
   const u = data.user ?? {};
-  const isPremium = Boolean(u.isPremium);
-  const isTrial = Boolean(u.isTrial);
-  const planName = isPremium && isTrial ? 'Essai Premium' : isPremium ? 'Premium' : 'Gratuit';
   return {
-    username: String(u.username ?? 'AllDebrid'),
-    email: String(u.email ?? ''),
-    planName,
-    isPremium,
-    fidelityPoints: Number(u.fidelityPoints ?? 0),
+    username: String(u.username ?? u.email ?? 'Compte AllDebrid'),
+    isPremium: Boolean(u.isPremium),
+    isTrial: Boolean(u.isTrial),
+    premiumUntil: Number(u.premiumUntil ?? 0) || null,
   };
 }
 
-export async function checkAllDebridCached(apiKey: string, hashes: string[]): Promise<Set<string>> {
-  const clean = [...new Set(hashes.map((h) => h.toLowerCase().trim()).filter((h) => h.length >= 32))];
-  const cached = new Set<string>();
-  if (!apiKey.trim() || clean.length === 0) return cached;
+export async function getMyAllDebridMagnets(apiKey: string): Promise<DebridTorrent[]> {
+  if (!apiKey.trim()) return [];
+  const data = await allDebridRequest<{
+    magnets?:
+      | {
+          id?: number;
+          hash?: string;
+          filename?: string;
+          size?: number;
+          downloaded?: number;
+          status?: string;
+          statusCode?: number;
+        }[]
+      | Record<string, unknown>;
+  }>(`${BASE_V41}/magnet/status`, apiKey);
 
-  try {
-    const mine = await getMyAllDebridMagnets(apiKey);
-    for (const m of mine) {
-      if (m.cached && m.hash) cached.add(m.hash.toLowerCase());
-    }
-  } catch {
-    // Ignore
-  }
+  const rawList = Array.isArray(data.magnets)
+    ? data.magnets
+    : data.magnets && typeof data.magnets === 'object'
+      ? [data.magnets as Record<string, unknown>]
+      : [];
 
-  const remaining = clean.filter((h) => !cached.has(h));
-  for (let i = 0; i < remaining.length; i += 30) {
-    const chunk = remaining.slice(i, i + 30);
-    const body = new URLSearchParams();
-    chunk.forEach((h) => body.append('magnets[]', h));
-    try {
-      const data = await allDebridJson<{ magnets?: { hash?: string; magnet?: string; instant?: boolean }[] }>(
-        '/v4/magnet/instant',
-        apiKey,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: body.toString(),
-        },
-      );
-      for (const item of data.magnets ?? []) {
-        const h = (item.hash ?? item.magnet ?? '').toLowerCase();
-        if (item.instant && h) cached.add(h);
-      }
-    } catch {
-      // Ignore if endpoint is disabled on account
-    }
-  }
-
-  return cached;
+  return rawList
+    .map((m): DebridTorrent | null => {
+      const id = Number(m.id ?? 0);
+      if (!id) return null;
+      const sizeBytes = Number(m.size ?? 0) || 0;
+      const downloaded = Number(m.downloaded ?? 0) || 0;
+      const statusCode = Number(m.statusCode ?? -1);
+      const ready = statusCode === 4 || String(m.status ?? '').toLowerCase() === 'ready';
+      const progress = ready ? 1 : sizeBytes > 0 ? Math.min(1, downloaded / sizeBytes) : 0;
+      return {
+        id,
+        hash: String(m.hash ?? '').toLowerCase(),
+        name: String(m.filename ?? `Magnet #${id}`),
+        sizeBytes,
+        progress,
+        downloadState: String(m.status ?? (ready ? 'Prêt' : 'En cours')),
+        ready,
+        provider: 'alldebrid',
+      };
+    })
+    .filter((item): item is DebridTorrent => item !== null);
 }
 
-export async function uploadAllDebridMagnet(apiKey: string, magnetOrHash: string): Promise<number> {
+export async function uploadAllDebridMagnet(
+  apiKey: string,
+  magnetOrHash: string,
+): Promise<{ id: number; ready: boolean; name: string }> {
   const body = new URLSearchParams();
   body.append('magnets[]', magnetOrHash);
-  const data = await allDebridJson<{
-    magnets?: { id?: number; error?: { message?: string } }[];
-  }>('/v4/magnet/upload', apiKey, {
+
+  const data = await allDebridRequest<{
+    magnets?: {
+      id?: number;
+      name?: string;
+      ready?: boolean;
+      error?: { message?: string };
+    }[];
+  }>(`${BASE_V4}/magnet/upload`, apiKey, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
   });
-  const first = data.magnets?.[0];
-  if (!first) throw new Error('Aucun magnet retourné par AllDebrid');
-  if (first.error?.message) throw new Error(`AllDebrid : ${first.error.message}`);
-  if (!first.id) throw new Error('Identifiant magnet AllDebrid manquant');
-  return Number(first.id);
-}
 
-function parseMagnetStatus(raw: Record<string, unknown>): TorBoxTorrent | null {
-  const id = Number(raw.id ?? 0);
-  if (!id) return null;
-  const size = Number(raw.size ?? 0);
-  const downloaded = Number(raw.downloaded ?? 0);
-  const statusCode = Number(raw.statusCode ?? 0);
-  const isReady = statusCode === 4;
-  const progress = isReady ? 1 : size > 0 ? Math.min(1, Math.max(0, downloaded / size)) : 0;
-  const filename = String(raw.filename ?? `Magnet #${id}`);
+  const first = data.magnets?.[0];
+  if (!first) throw new Error('AllDebrid : réponse vide lors de l’envoi du magnet.');
+  if (first.error?.message) throw new Error(`AllDebrid : ${first.error.message}`);
+  if (!first.id) throw new Error('AllDebrid : identifiant magnet introuvable.');
 
   return {
-    id,
-    hash: String(raw.hash ?? '').toLowerCase(),
-    name: filename,
-    sizeBytes: size,
-    progress,
-    downloadState: String(raw.status ?? (isReady ? 'Ready' : 'Processing')),
-    cached: isReady,
-    active: !isReady,
-    files: isReady
-      ? [
-          {
-            id: 0,
-            name: filename,
-            shortName: filename,
-            sizeBytes: size,
-          },
-        ]
-      : [],
-    debridProvider: 'ALLDEBRID',
+    id: first.id,
+    ready: Boolean(first.ready),
+    name: first.name ?? `Magnet #${first.id}`,
   };
 }
 
-export async function getMyAllDebridMagnets(apiKey: string): Promise<TorBoxTorrent[]> {
-  if (!apiKey.trim()) return [];
-  const data = await allDebridJson<{ magnets?: Record<string, unknown>[] | Record<string, unknown> }>(
-    '/v4.1/magnet/status',
-    apiKey,
-  );
-  const m = data.magnets;
-  if (!m) return [];
-  const arr = Array.isArray(m) ? m : [m];
-  return arr.map(parseMagnetStatus).filter((t): t is TorBoxTorrent => t !== null);
+export async function getAllDebridMagnetFiles(
+  apiKey: string,
+  magnetId: number,
+): Promise<AllDebridFileEntry[]> {
+  const body = new URLSearchParams();
+  body.append('id[]', String(magnetId));
+
+  const data = await allDebridRequest<{
+    magnets?: {
+      id?: number;
+      files?: AllDebridRawNode[];
+      error?: { message?: string };
+    }[];
+  }>(`${BASE_V4}/magnet/files`, apiKey, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+
+  const target = data.magnets?.find((m) => Number(m.id) === magnetId) ?? data.magnets?.[0];
+  if (target?.error?.message) {
+    throw new Error(`AllDebrid : ${target.error.message}`);
+  }
+  return flattenAllDebridFiles(target?.files);
+}
+
+export async function unlockAllDebridLink(apiKey: string, link: string): Promise<string> {
+  const body = new URLSearchParams();
+  body.set('link', link);
+
+  const data = await allDebridRequest<{ link?: string }>(`${BASE_V4}/link/unlock`, apiKey, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+
+  if (!data.link || !data.link.startsWith('http')) {
+    throw new Error('AllDebrid : impossible de débrider ce lien.');
+  }
+  return data.link;
 }
 
 export async function deleteAllDebridMagnet(apiKey: string, magnetId: number): Promise<void> {
   const body = new URLSearchParams();
   body.set('id', String(magnetId));
-  await allDebridJson('/v4/magnet/delete', apiKey, {
+
+  await allDebridRequest(`${BASE_V4}/magnet/delete`, apiKey, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
   });
 }
 
-export async function unlockAllDebridLink(apiKey: string, lockedLink: string): Promise<string> {
-  const body = new URLSearchParams();
-  body.set('link', lockedLink);
-  const data = await allDebridJson<{ link?: string }>('/v4/link/unlock', apiKey, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
+export function selectBestAllDebridFile(
+  files: AllDebridFileEntry[],
+  preferredFileName: string | null,
+  season: number | null,
+  episode: number | null,
+): AllDebridFileEntry | null {
+  const vids = files.filter((f) => {
+    const ext = f.shortName.split('.').pop()?.toLowerCase() ?? '';
+    return VIDEO_EXTS.has(ext) && !/sample/i.test(f.shortName);
   });
-  if (!data.link || !data.link.startsWith('http')) {
-    throw new Error('Lien de streaming AllDebrid introuvable');
+  const pool = vids.length > 0 ? vids : files;
+  if (pool.length === 0) return null;
+  if (pool.length === 1) return pool[0];
+
+  if (preferredFileName) {
+    const target = preferredFileName.split('/').pop()?.toLowerCase() ?? '';
+    const match = pool.find(
+      (f) => f.shortName.toLowerCase() === target || f.path.toLowerCase().endsWith(target),
+    );
+    if (match) return match;
   }
-  return data.link;
+
+  if (season != null && episode != null) {
+    const explicitPatterns = [
+      new RegExp(`S0?${season}[ ._\\-]?E0?${episode}\\b`, 'i'),
+      new RegExp(`\\b${season}x0?${episode}\\b`, 'i'),
+      new RegExp(`\\bS0?${season}[ ._\\-]+(?:-\\s*)?0?${episode}\\b`, 'i'),
+      new RegExp(
+        `(?:Season\\s*0?${season}|${season}(?:st|nd|rd|th)\\s+Season)[^\\n/]*?(?: - |E|Ep\\.?\\s?)0?${episode}\\b`,
+        'i',
+      ),
+    ];
+    for (const p of explicitPatterns) {
+      const m = pool.find((f) => p.test(f.path));
+      if (m) return m;
+    }
+
+    const seasonFolder = new RegExp(`(?:\\bS0?${season}\\b|Season\\s*0?${season}\\b)`, 'i');
+    const epOnly = [
+      new RegExp(`\\bE0?${episode}\\b`, 'i'),
+      new RegExp(`(?: - |Episode |Ep\\.?\\s?)0?${episode}(?:v\\d)?\\b`, 'i'),
+    ];
+    const inFolder = pool.filter((f) => seasonFolder.test(f.path));
+    if (inFolder.length > 0) {
+      for (const p of epOnly) {
+        const m = inFolder.find((f) => p.test(f.shortName) || p.test(f.path));
+        if (m) return m;
+      }
+    }
+
+    for (const p of epOnly) {
+      const m = pool.find((f) => p.test(f.path));
+      if (m) return m;
+    }
+  }
+
+  return pool.reduce((best, cur) => (cur.sizeBytes > best.sizeBytes ? cur : best), pool[0]);
 }
 
-function collectFilesFromTree(
-  node: unknown,
-  parentPath: string,
-  out: UnlockedCandidate[],
-  nextId: () => number,
-): void {
-  if (Array.isArray(node)) {
-    for (const child of node) collectFilesFromTree(child, parentPath, out, nextId);
-    return;
-  }
-  if (!node || typeof node !== 'object') return;
-  const obj = node as Record<string, unknown>;
-  const name = typeof obj.n === 'string' ? obj.n : '';
-  const fullPath = parentPath ? `${parentPath}/${name}` : name;
-  const link = typeof obj.l === 'string' ? obj.l : '';
-  if (link) {
-    const id = nextId();
-    out.push({
-      id,
-      name: fullPath || 'video.mkv',
-      shortName: name || fullPath.split('/').pop() || 'video.mkv',
-      sizeBytes: Number(obj.s ?? 0),
-      lockedLink: link,
-    });
-  }
-  if (obj.e) {
-    collectFilesFromTree(obj.e, fullPath, out, nextId);
-  }
+export interface AllDebridMagnetStatus {
+  id: number;
+  status: string;
+  statusCode: number;
+  ready: boolean;
+  sizeBytes: number;
+  downloadedBytes: number;
+  progressPercent: number;
+  seeders: number | null;
+  downloadSpeed: number | null;
 }
 
-async function fetchAllDebridMagnetFiles(
+export async function getAllDebridMagnetStatus(
   apiKey: string,
   magnetId: number,
-): Promise<UnlockedCandidate[]> {
-  try {
-    const body = new URLSearchParams();
-    body.append('id[]', String(magnetId));
-    const data = await allDebridJson<{ magnets?: unknown }>('/v4/magnet/files', apiKey, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-    });
-    const m = Array.isArray(data.magnets) ? data.magnets[0] : data.magnets;
-    if (m && typeof m === 'object' && 'files' in m) {
-      const out: UnlockedCandidate[] = [];
-      let idx = 0;
-      collectFilesFromTree((m as { files?: unknown }).files, '', out, () => idx++);
-      if (out.length > 0) return out;
-    }
-  } catch {
-    // Fallback to status below
-  }
+): Promise<AllDebridMagnetStatus | null> {
+  const body = new URLSearchParams();
+  body.set('id', String(magnetId));
 
-  const data = await allDebridJson<{ magnets?: unknown }>(
-    `/v4.1/magnet/status?id=${magnetId}`,
-    apiKey,
-  );
-  const m = (Array.isArray(data.magnets) ? data.magnets[0] : data.magnets) as
-    | Record<string, unknown>
-    | undefined;
-  if (!m) return [];
+  const data = await allDebridRequest<{
+    magnets?:
+      | {
+          id?: number;
+          status?: string;
+          statusCode?: number;
+          size?: number;
+          downloaded?: number;
+          seeders?: number;
+          downloadSpeed?: number;
+        }
+      | {
+          id?: number;
+          status?: string;
+          statusCode?: number;
+          size?: number;
+          downloaded?: number;
+          seeders?: number;
+          downloadSpeed?: number;
+        }[];
+  }>(`${BASE_V41}/magnet/status`, apiKey, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
 
-  const out: UnlockedCandidate[] = [];
-  let idx = 0;
-  if (m.files) {
-    collectFilesFromTree(m.files, '', out, () => idx++);
-  }
-  if (out.length === 0 && Array.isArray(m.links)) {
-    for (const l of m.links as Record<string, unknown>[]) {
-      const link = typeof l.link === 'string' ? l.link : '';
-      if (!link) continue;
-      const fname = String(l.filename ?? 'video.mkv');
-      out.push({
-        id: idx++,
-        name: fname,
-        shortName: fname.split('/').pop() ?? fname,
-        sizeBytes: Number(l.size ?? 0),
-        lockedLink: link,
-      });
-    }
-  }
-  return out;
+  const list = Array.isArray(data.magnets)
+    ? data.magnets
+    : data.magnets && typeof data.magnets === 'object'
+      ? [data.magnets]
+      : [];
+  const m = list.find((item) => Number(item.id) === magnetId) ?? list[0];
+  if (!m) return null;
+
+  const sizeBytes = Number(m.size ?? 0) || 0;
+  const downloadedBytes = Number(m.downloaded ?? 0) || 0;
+  const statusCode = Number(m.statusCode ?? -1);
+  const status = String(m.status ?? 'Inconnu');
+  const ready = statusCode === 4 || status.toLowerCase() === 'ready';
+  const progressPercent = ready
+    ? 100
+    : sizeBytes > 0
+      ? Math.min(99, Math.round((downloadedBytes / sizeBytes) * 100))
+      : 0;
+
+  return {
+    id: Number(m.id ?? magnetId),
+    status,
+    statusCode,
+    ready,
+    sizeBytes,
+    downloadedBytes,
+    progressPercent,
+    seeders: typeof m.seeders === 'number' ? m.seeders : null,
+    downloadSpeed: typeof m.downloadSpeed === 'number' ? m.downloadSpeed : null,
+  };
 }
 
 export async function resolveStreamUrlForAllDebridMagnet(
   apiKey: string,
   magnetId: number,
-  preferredFileIdx: number | null = null,
   preferredFileName: string | null = null,
   season: number | null = null,
   episode: number | null = null,
-): Promise<{ torrentId: number; fileId: number; streamUrl: string }> {
-  let candidates: UnlockedCandidate[] = [];
+): Promise<{ magnetId: number; streamUrl: string }> {
+  let files: AllDebridFileEntry[] = [];
+  let lastError: string | null = null;
   for (let i = 0; i < 4; i++) {
-    candidates = await fetchAllDebridMagnetFiles(apiKey, magnetId);
-    if (candidates.length > 0) break;
-    await new Promise((r) => setTimeout(r, 750));
+    try {
+      files = await getAllDebridMagnetFiles(apiKey, magnetId);
+      if (files.length > 0) break;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+    await new Promise((r) => setTimeout(r, 800));
   }
-  if (candidates.length === 0) {
-    throw new Error('Magnet ajouté à votre cloud AllDebrid (téléchargement en cours). Réessayez dans un instant.');
+
+  if (files.length === 0) {
+    let st: AllDebridMagnetStatus | null = null;
+    try {
+      st = await getAllDebridMagnetStatus(apiKey, magnetId);
+    } catch {
+      st = null;
+    }
+
+    if (st) {
+      if (st.ready) {
+        throw new Error(
+          lastError ||
+            'Magnet prêt sur AllDebrid mais aucun fichier téléchargeable n’a été renvoyé par /magnet/files.',
+        );
+      }
+      if (st.statusCode >= 5) {
+        throw new Error(
+          `AllDebrid : échec du magnet (${st.status}, code ${st.statusCode}). Essayez une autre source.`,
+        );
+      }
+      const seedInfo = st.seeders != null ? ` · ${st.seeders} seeder(s)` : '';
+      const hint =
+        st.seeders === 0
+          ? 'Aucune source active sur ce torrent : passez le filtre sur « Tout afficher » pour essayer une autre source.'
+          : 'Téléchargement en cours dans votre cloud AllDebrid, réessayez dans un instant.';
+      throw new Error(`AllDebrid : ${st.status} (${st.progressPercent}%${seedInfo}). ${hint}`);
+    }
+
+    throw new Error(
+      lastError ||
+        'Magnet ajouté sur AllDebrid mais pas encore prêt (téléchargement en cours dans votre cloud). Réessayez dans un instant.',
+    );
   }
-  const best = selectBestVideoFile(
-    candidates,
-    preferredFileIdx,
-    preferredFileName,
-    season,
-    episode,
-  ) as UnlockedCandidate | null;
-  if (!best) throw new Error('Aucun fichier vidéo compatible trouvé sur AllDebrid.');
-  const streamUrl = await unlockAllDebridLink(apiKey, best.lockedLink);
-  return { torrentId: magnetId, fileId: best.id, streamUrl };
+
+  const chosen = selectBestAllDebridFile(files, preferredFileName, season, episode);
+  if (!chosen) throw new Error('Aucun fichier vidéo compatible trouvé sur AllDebrid.');
+
+  const streamUrl = await unlockAllDebridLink(apiKey, chosen.link);
+  return { magnetId, streamUrl };
 }

@@ -89,7 +89,7 @@ class TorBoxApi(private val client: OkHttpClient) {
                 val urlBuilder = "$baseUrl/torrents/checkcached".toHttpUrl().newBuilder()
                     .addQueryParameter("format", "object")
                     .addQueryParameter("list_files", "false")
-                chunk.forEach { hash -> urlBuilder.addQueryParameter("hash", hash) }
+                    .addQueryParameter("hash", chunk.joinToString(","))
 
                 val req = Request.Builder()
                     .url(urlBuilder.build())
@@ -119,7 +119,7 @@ class TorBoxApi(private val client: OkHttpClient) {
                     }
                     else -> Unit
                 }
-            }
+            }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
         }
         return cachedSet
     }
@@ -261,9 +261,9 @@ class TorBoxApi(private val client: OkHttpClient) {
         episode: Int? = null
     ): Triple<Int, Int, String> {
         var torrent: TorBoxTorrent? = null
-        repeat(4) { attempt ->
+        for (attempt in 0 until 4) {
             torrent = getTorrentById(apiKey, torrentId)
-            if (torrent != null && torrent!!.files.isNotEmpty()) return@repeat
+            if (torrent != null && torrent.files.isNotEmpty()) break
             if (attempt < 3) delay(750)
         }
 
@@ -306,16 +306,30 @@ class TorBoxApi(private val client: OkHttpClient) {
             }?.let { return it }
         }
 
-        // 2. Correspondance Saison / Épisode pour les packs de séries & animés
+        // 2. Correspondance Saison + Épisode explicite pour les packs de séries & animés (S02E01, 2x01, S2 - 01, 2nd Season - 01)
         if (season != null && episode != null) {
-            val epPatterns = listOf(
+            val explicitSeasonEpPatterns = listOf(
                 Regex("""S0?${season}[ ._\-]?E0?${episode}\b""", RegexOption.IGNORE_CASE),
                 Regex("""\b${season}x0?${episode}\b""", RegexOption.IGNORE_CASE),
-                Regex("""\bE0?${episode}\b""", RegexOption.IGNORE_CASE),
-                Regex("""(?: - |Episode |Ep\.?\s?)0?${episode}\b""", RegexOption.IGNORE_CASE)
+                Regex("""\bS0?${season}[ ._\-]+(?:-\s*)?0?${episode}\b""", RegexOption.IGNORE_CASE),
+                Regex("""(?:Season\s*0?${season}|${season}(?:st|nd|rd|th)\s+Season)[^\n/]*?(?: - |E|Ep\.?\s?)0?${episode}\b""", RegexOption.IGNORE_CASE)
             )
-            for (pattern in epPatterns) {
+            for (pattern in explicitSeasonEpPatterns) {
                 videoFiles.firstOrNull { pattern.containsMatchIn(it.name) }?.let { return it }
+            }
+
+            // Pack multi-saisons avec sous-dossiers par saison (ex: "Kaijuu 8 Gou S02/... - 01.mkv")
+            val seasonFolderRegex = Regex("""(?:\bS0?${season}\b|Season\s*0?${season}\b)""", RegexOption.IGNORE_CASE)
+            val epOnlyPatterns = listOf(
+                Regex("""\bE0?${episode}\b""", RegexOption.IGNORE_CASE),
+                Regex("""(?: - |Episode |Ep\.?\s?)0?${episode}(?:v\d)?\b""", RegexOption.IGNORE_CASE)
+            )
+            val inSeasonFolder = videoFiles.filter { seasonFolderRegex.containsMatchIn(it.name) }
+            if (inSeasonFolder.isNotEmpty()) {
+                for (pattern in epOnlyPatterns) {
+                    inSeasonFolder.firstOrNull { pattern.containsMatchIn(it.shortName) || pattern.containsMatchIn(it.name) }
+                        ?.let { return it }
+                }
             }
         }
 
@@ -325,7 +339,18 @@ class TorBoxApi(private val client: OkHttpClient) {
             if (candidate in videoFiles) return candidate
         }
 
-        // 4. Par défaut : le plus gros fichier vidéo
+        // 4. Correspondance par numéro d'épisode seul (packs mono-saison d'animés type "[Group] Title - 01.mkv")
+        if (episode != null) {
+            val epFallbackPatterns = listOf(
+                Regex("""\bE0?${episode}\b""", RegexOption.IGNORE_CASE),
+                Regex("""(?: - |Episode |Ep\.?\s?)0?${episode}(?:v\d)?\b""", RegexOption.IGNORE_CASE)
+            )
+            for (pattern in epFallbackPatterns) {
+                videoFiles.firstOrNull { pattern.containsMatchIn(it.name) }?.let { return it }
+            }
+        }
+
+        // 5. Par défaut : le plus gros fichier vidéo
         return videoFiles.maxByOrNull { it.sizeBytes }
     }
 

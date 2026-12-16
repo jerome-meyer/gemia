@@ -2,15 +2,25 @@ package com.gemio.app
 
 import com.gemio.app.core.network.ConnectionKind
 import com.gemio.app.core.network.NetworkProfile
+import com.gemio.app.data.remote.AnimeMetadataClient
+import com.gemio.app.data.remote.CatalogCurator
+import com.gemio.app.data.remote.MoodGenreFilter
+import com.gemio.app.data.remote.TorBoxApi
+import com.gemio.app.domain.model.MediaType
 import com.gemio.app.domain.engine.StreamParser
 import com.gemio.app.domain.engine.StreamRanker
 import com.gemio.app.domain.model.AppSettings
 import com.gemio.app.domain.model.AudioVariant
+import com.gemio.app.domain.model.EpisodeItem
 import com.gemio.app.domain.model.ProviderFilter
 import com.gemio.app.domain.model.SourceProvider
 import com.gemio.app.domain.model.StreamFilterMode
+import com.gemio.app.domain.model.TorBoxFile
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -141,5 +151,150 @@ class StreamEngineTest {
             setOf(ProviderFilter.TORRENTIO, ProviderFilter.STREMIO_ADDON)
         )
         assertEquals(15, two.size)
+    }
+
+    @Test
+    fun cinemetaSeasonSplitMapsKaijuNo8Episode13ToS02E01AndDropsPlaceholderSeasons() {
+        val s1Videos = (1..12).joinToString(",") { ep ->
+            """{"id":"tt21975436:1:$ep","season":1,"episode":$ep,"name":"Ep $ep","released":"2024-04-${"%02d".format(ep)}T14:00:00.000Z"}"""
+        }
+        val s2Videos = (1..11).joinToString(",") { ep ->
+            """{"id":"tt21975436:2:$ep","season":2,"episode":$ep,"name":"S2 Ep $ep","released":"2025-07-${"%02d".format(ep)}T14:00:00.000Z"}"""
+        }
+        val placeholderS3 = """{"id":"tt21975436:3:1","season":3,"episode":1,"name":"Episode 1","released":null,"firstAired":null}"""
+        val rawJson = """{"meta":{"id":"tt21975436","videos":[$s1Videos,$s2Videos,$placeholderS3]}}"""
+
+        val parsed = AnimeMetadataClient.parseCinemetaSeriesJson("tt21975436", rawJson)
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.seasons.size)
+        assertEquals(12, parsed.seasons[0].episodes.size)
+        assertEquals(11, parsed.seasons[1].episodes.size)
+
+        // L'épisode 12 reste S01E12 (pas d'offset nécessaire)
+        assertNull(parsed.resolveOffset(1, 12, mapOf(1 to 23)))
+
+        // L'épisode 13 (numérotation continue TMDB) bascule sur S02E01 (épisode cumulé 13)
+        val ep13Target = parsed.resolveOffset(1, 13, mapOf(1 to 23))
+        assertNotNull(ep13Target)
+        assertEquals(2, ep13Target!!.season)
+        assertEquals(1, ep13Target.episode)
+        assertEquals(13, ep13Target.cumulativeEpisode)
+
+        // L'épisode 23 bascule sur S02E11
+        val ep23Target = parsed.resolveOffset(1, 23)
+        assertNotNull(ep23Target)
+        assertEquals(2, ep23Target!!.season)
+        assertEquals(11, ep23Target.episode)
+
+        val epItem = EpisodeItem(
+            seasonNumber = 2,
+            episodeNumber = 1,
+            name = "Arme Kaiju",
+            overview = "",
+            absoluteEpisodeNumber = 13,
+            tmdbSeasonNumber = 1,
+            tmdbEpisodeNumber = 13
+        )
+        assertEquals("S02E01", epItem.code)
+        assertEquals("S02E01 · Ép. 13", epItem.cardCode)
+    }
+
+    @Test
+    fun animeParserDistinguishesFrenchMultiAudioFromEnglishDualAudioMultiSubs() {
+        val frenchMulti = StreamParser.parseStream(
+            id = "varyg",
+            rawTitle = "Kaiju No 8 S02E01 Kaiju Weapon 1080p CR WEB-DL MULTi AAC2.0 H 264-VARYG\n👤 22 💾 1.51 GB ⚙️ NyaaSi\nDubbed / Multi Audio / Multi Subs / 🇬🇧 / 🇫🇷",
+            provider = SourceProvider.TORRENTIO,
+            providerBadge = "Torrentio",
+            infoHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            isAnime = true
+        )
+        assertEquals(AudioVariant.VF_MULTI, frenchMulti.audio.variant)
+        assertTrue(frenchMulti.audio.isFrenchAudio)
+        assertTrue(frenchMulti.subtitles.hasFrench)
+
+        val eraiMultiSub = StreamParser.parseStream(
+            id = "erai",
+            rawTitle = "[Erai-raws] Kaijuu 8 Gou 2nd Season - 01 [1080p CR WEBRip HEVC EAC3][MultiSub].mkv\n👤 31 💾 654.62 MB ⚙️ NyaaSi\nMulti Subs / 🇬🇧 / 🇪🇸 / 🇫🇷 / 🇩🇪",
+            provider = SourceProvider.TORRENTIO,
+            providerBadge = "Torrentio",
+            infoHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            isAnime = true
+        )
+        assertEquals(AudioVariant.VO_JP, eraiMultiSub.audio.variant)
+        assertFalse(eraiMultiSub.audio.isFrenchAudio)
+        assertTrue(eraiMultiSub.subtitles.hasFrench)
+
+        val judasDualAudio = StreamParser.parseStream(
+            id = "judas",
+            rawTitle = "[Judas] Kaijuu 8-gou (Season 2) [1080p][HEVC x265 10bit][Dual-Audio][Multi-Subs] (Batch)\n👤 137 💾 330.11 MB ⚙️ NyaaSi\nDubbed / Multi Subs / Dual Audio / 🇬🇧 / 🇪🇸 / 🇫🇷 / 🇩🇪",
+            provider = SourceProvider.TORRENTIO,
+            providerBadge = "Torrentio",
+            infoHash = "cccccccccccccccccccccccccccccccccccccccc",
+            isAnime = true
+        )
+        assertFalse(judasDualAudio.audio.isFrenchAudio)
+        assertTrue(judasDualAudio.subtitles.hasFrench)
+    }
+
+    @Test
+    fun debridFileSelectorHandlesMultiSeasonAnimePacksCorrectly() {
+        val torBoxApi = TorBoxApi(OkHttpClient())
+        val multiSeasonPack = listOf(
+            TorBoxFile(1, "Kaijuu 8 Gou S01/[Group] Kaijuu 8 Gou - 01.mkv", "[Group] Kaijuu 8 Gou - 01.mkv", 800_000_000L),
+            TorBoxFile(2, "Kaijuu 8 Gou S01/[Group] Kaijuu 8 Gou - 12.mkv", "[Group] Kaijuu 8 Gou - 12.mkv", 810_000_000L),
+            TorBoxFile(3, "Kaijuu 8 Gou S02/[Group] Kaijuu 8 Gou - 01.mkv", "[Group] Kaijuu 8 Gou - 01.mkv", 850_000_000L),
+            TorBoxFile(4, "Kaijuu 8 Gou S02/[Group] Kaijuu 8 Gou - 02.mkv", "[Group] Kaijuu 8 Gou - 02.mkv", 820_000_000L)
+        )
+        val picked = torBoxApi.selectBestVideoFile(
+            files = multiSeasonPack,
+            preferredFileIdx = null,
+            preferredFileName = null,
+            season = 2,
+            episode = 1
+        )
+        assertNotNull(picked)
+        assertEquals(3, picked!!.id)
+    }
+
+    @Test
+    fun parserFixesDtsHdHdr10PlusDdPlusAndSizeBoundaryFalsePositives() {
+        // DTS-HD ne doit pas être interprété comme résolution 720p ("HD")
+        assertEquals(0, StreamParser.parseResolution("Movie.2020.BluRay.DTS-HD.MA"))
+        assertEquals(720, StreamParser.parseResolution("Movie 2020 HD x264"))
+
+        // HDR10+ suivi d'un espace ou d'un point
+        val hdrPlus = StreamParser.parseStream(
+            id = "hdrp",
+            rawTitle = "Movie.2020.2160p.HDR10+.HEVC.DD+ 5.1",
+            provider = SourceProvider.TORRENTIO,
+            providerBadge = "Torrentio"
+        )
+        assertEquals("HDR10+", hdrPlus.hdrTag)
+        assertEquals("DD+", hdrPlus.audio.codec)
+
+        // "2 Gone" ne doit pas être lu comme "2 Go"
+        assertEquals(0L, StreamParser.parseSizeBytes("Episode 2 Gone Girl"))
+        assertEquals((1.5 * 1_073_741_824.0).toLong(), StreamParser.parseSizeBytes("💾 1.5 GB"))
+    }
+
+    @Test
+    fun catalogCuratorRotatesSeedsAndMapsMoodsAccurately() {
+        val (seed0, label0) = CatalogCurator.computeTimeSeed(manualOffset = 0, nowMillis = 1_700_000_000_000L, hourOfDay = 21)
+        val (seed1, label1) = CatalogCurator.computeTimeSeed(manualOffset = 1, nowMillis = 1_700_000_000_000L, hourOfDay = 21)
+        assertEquals("Sélection du soir", label0)
+        assertEquals("Sélection du soir · Tirage #2", label1)
+        assertTrue(seed0 != seed1)
+
+        val base = (1..12).toList()
+        val shuffled0 = CatalogCurator.seededShuffle(base, seed0)
+        val shuffled1 = CatalogCurator.seededShuffle(base, seed1)
+        assertEquals(base.toSet(), shuffled0.toSet())
+        assertTrue(shuffled0 != shuffled1)
+
+        assertEquals("28", CatalogCurator.mapMoodToTmdbGenres(MoodGenreFilter.ACTION, MediaType.MOVIE))
+        assertEquals("10759", CatalogCurator.mapMoodToTmdbGenres(MoodGenreFilter.ACTION, MediaType.ANIME))
+        assertEquals("10765", CatalogCurator.mapMoodToTmdbGenres(MoodGenreFilter.SCIFI, MediaType.TV))
+        assertNull(CatalogCurator.mapMoodToTmdbGenres(MoodGenreFilter.ANY, MediaType.MOVIE))
     }
 }

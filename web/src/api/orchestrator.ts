@@ -1,17 +1,17 @@
 import { detectNetworkProfile, rankAndFilterStreams } from '../engine/streamRanker.ts';
-import type {
-  AppSettings,
-  DebridProvider,
-  MediaDetail,
-  NetworkProfile,
-  ProviderFilter,
-  ResolvedPlayback,
-  StreamFilterMode,
-  StreamSource,
-  StremioAddonConfig,
+import { getActiveDebridApiKey, resolveActiveDebridProvider } from '../store/useGemioStore.ts';
+import {
+  debridProviderLabel,
+  type AppSettings,
+  type DebridProvider,
+  type MediaDetail,
+  type NetworkProfile,
+  type ResolvedPlayback,
+  type StreamFilterMode,
+  type StreamSource,
+  type StremioAddonConfig,
 } from '../types/models.ts';
 import {
-  checkAllDebridCached,
   getMyAllDebridMagnets,
   resolveStreamUrlForAllDebridMagnet,
   uploadAllDebridMagnet,
@@ -28,32 +28,44 @@ export interface SourceSearchResult {
   allRawSources: StreamSource[];
   rankedSources: StreamSource[];
   networkProfile: NetworkProfile;
+  debridProvider: DebridProvider;
   torrentioCount: number;
   addonCount: number;
 }
 
 async function markCache(
   sources: StreamSource[],
-  torBoxKey: string,
-  allDebridKey: string,
+  settings: AppSettings,
 ): Promise<StreamSource[]> {
   if (sources.length === 0) return sources;
-  const hashes = sources.map((s) => s.infoHash).filter((h): h is string => Boolean(h));
+  const hashes = [...new Set(sources.map((s) => s.infoHash).filter((h): h is string => Boolean(h)))];
   if (hashes.length === 0) return sources;
 
+  const tbKey = settings.torBoxApiKey.trim();
+  const adKey = settings.allDebridApiKey.trim();
+  if (!tbKey && !adKey) return sources;
+
   const [torBoxSet, allDebridSet] = await Promise.all([
-    torBoxKey.trim() ? checkTorBoxCached(torBoxKey, hashes) : Promise.resolve(new Set<string>()),
-    allDebridKey.trim()
-      ? checkAllDebridCached(allDebridKey, hashes)
+    tbKey ? checkTorBoxCached(tbKey, hashes) : Promise.resolve(new Set<string>()),
+    adKey
+      ? getMyAllDebridMagnets(adKey)
+          .then(
+            (mine) =>
+              new Set(mine.filter((m) => m.ready && m.hash).map((m) => m.hash.toLowerCase())),
+          )
+          .catch(() => new Set<string>())
       : Promise.resolve(new Set<string>()),
   ]);
 
   return sources.map((s) => {
-    const h = s.infoHash?.toLowerCase();
+    const h = s.infoHash?.toLowerCase() ?? '';
+    const onTb = Boolean(h && torBoxSet.has(h));
+    const onAd = Boolean(h && allDebridSet.has(h));
     return {
       ...s,
-      isCachedOnTorBox: Boolean(h && torBoxSet.has(h)),
-      isCachedOnAllDebrid: Boolean(h && allDebridSet.has(h)),
+      isCachedOnTorBox: onTb,
+      isCachedOnAllDebrid: onAd,
+      isCachedOnDebrid: onTb || onAd,
     };
   });
 }
@@ -65,9 +77,9 @@ export async function searchAllSources(params: {
   season: number | null;
   episode: number | null;
   filterMode: StreamFilterMode;
-  selectedProviders: ProviderFilter[];
 }): Promise<SourceSearchResult> {
   const networkProfile = detectNetworkProfile();
+  const debridProvider = resolveActiveDebridProvider(params.settings);
   const enabledAddons = params.addons.filter((a) => a.enabled);
   const imdbId = params.detail.imdbId;
 
@@ -85,135 +97,22 @@ export async function searchAllSources(params: {
       )
     : [];
 
-  const streamsWithCache = await markCache(
-    publicNested.flat(),
-    params.settings.torBoxApiKey,
-    params.settings.allDebridApiKey,
-  );
-
+  const withCache = await markCache(publicNested.flat(), params.settings);
   const ranked = rankAndFilterStreams(
-    streamsWithCache,
+    withCache,
     params.detail.runtimeMinutes,
     networkProfile,
     params.settings,
     params.filterMode,
-    params.selectedProviders,
   );
 
   return {
-    allRawSources: streamsWithCache,
+    allRawSources: withCache,
     rankedSources: ranked,
     networkProfile,
-    torrentioCount: streamsWithCache.filter((s) => s.provider === 'TORRENTIO').length,
-    addonCount: streamsWithCache.filter((s) => s.provider === 'STREMIO_ADDON').length,
-  };
-}
-
-async function resolveWithTorBox(params: {
-  source: StreamSource;
-  title: string;
-  subtitle: string | null;
-  apiKey: string;
-  season: number | null;
-  episode: number | null;
-}): Promise<ResolvedPlayback> {
-  let existingId: number | null = null;
-  if (params.source.infoHash) {
-    try {
-      const mine = await getMyTorBoxTorrents(params.apiKey);
-      const found = mine.find(
-        (t) => t.hash.toLowerCase() === params.source.infoHash?.toLowerCase() && t.files.length > 0,
-      );
-      if (found) existingId = found.id;
-    } catch {
-      existingId = null;
-    }
-  }
-
-  let torrentId: number;
-  if (existingId != null) {
-    torrentId = existingId;
-  } else {
-    const magnet =
-      params.source.magnetUrl ||
-      (params.source.infoHash ? `magnet:?xt=urn:btih:${params.source.infoHash}` : null);
-    if (!magnet) throw new Error('Source invalide : aucun magnet ou hash disponible.');
-    torrentId = await createTorBoxMagnet(params.apiKey, magnet, 1);
-  }
-
-  const resolved = await resolveStreamUrlForTorBoxTorrent(
-    params.apiKey,
-    torrentId,
-    params.source.fileIdx,
-    params.source.fileName,
-    params.season,
-    params.episode,
-  );
-
-  return {
-    streamUrl: resolved.streamUrl,
-    title: params.title,
-    subtitle: params.subtitle,
-    torrentId: resolved.torrentId,
-    fileId: resolved.fileId,
-    infoHash: params.source.infoHash,
-    isFromCache: params.source.isCachedOnTorBox || existingId != null,
-    debridProvider: 'TORBOX',
-    source: params.source,
-  };
-}
-
-async function resolveWithAllDebrid(params: {
-  source: StreamSource;
-  title: string;
-  subtitle: string | null;
-  apiKey: string;
-  season: number | null;
-  episode: number | null;
-}): Promise<ResolvedPlayback> {
-  let existingId: number | null = null;
-  if (params.source.infoHash) {
-    try {
-      const mine = await getMyAllDebridMagnets(params.apiKey);
-      const found = mine.find(
-        (t) => t.hash.toLowerCase() === params.source.infoHash?.toLowerCase() && t.cached,
-      );
-      if (found) existingId = found.id;
-    } catch {
-      existingId = null;
-    }
-  }
-
-  let magnetId: number;
-  if (existingId != null) {
-    magnetId = existingId;
-  } else {
-    const magnet =
-      params.source.magnetUrl ||
-      (params.source.infoHash ? `magnet:?xt=urn:btih:${params.source.infoHash}` : null);
-    if (!magnet) throw new Error('Source invalide : aucun magnet ou hash disponible.');
-    magnetId = await uploadAllDebridMagnet(params.apiKey, magnet);
-  }
-
-  const resolved = await resolveStreamUrlForAllDebridMagnet(
-    params.apiKey,
-    magnetId,
-    params.source.fileIdx,
-    params.source.fileName,
-    params.season,
-    params.episode,
-  );
-
-  return {
-    streamUrl: resolved.streamUrl,
-    title: params.title,
-    subtitle: params.subtitle,
-    torrentId: resolved.torrentId,
-    fileId: resolved.fileId,
-    infoHash: params.source.infoHash,
-    isFromCache: params.source.isCachedOnAllDebrid || existingId != null,
-    debridProvider: 'ALLDEBRID',
-    source: params.source,
+    debridProvider,
+    torrentioCount: withCache.filter((s) => s.provider === 'TORRENTIO').length,
+    addonCount: withCache.filter((s) => s.provider === 'STREMIO_ADDON').length,
   };
 }
 
@@ -231,62 +130,103 @@ export async function resolvePlaybackSource(params: {
       title: params.title,
       subtitle: params.subtitle,
       isFromCache: true,
-      debridProvider: params.settings.preferredDebrid,
       source: params.source,
     };
   }
 
-  const torBoxKey = params.settings.torBoxApiKey.trim();
-  const allDebridKey = params.settings.allDebridApiKey.trim();
-  const hasTorBox = Boolean(torBoxKey);
-  const hasAllDebrid = Boolean(allDebridKey);
-
-  if (!hasTorBox && !hasAllDebrid) {
-    throw new Error('Configurez votre clé API TorBox ou AllDebrid dans Réglages pour lancer la lecture.');
+  const provider = resolveActiveDebridProvider(params.settings);
+  const apiKey = getActiveDebridApiKey(params.settings);
+  if (!apiKey) {
+    throw new Error(
+      `Configurez votre clé API ${debridProviderLabel(provider)} dans Réglages pour lancer la lecture.`,
+    );
   }
 
-  const order: DebridProvider[] = [];
-  if (params.source.isCachedOnTorBox && !params.source.isCachedOnAllDebrid && hasTorBox) {
-    order.push('TORBOX');
-    if (hasAllDebrid) order.push('ALLDEBRID');
-  } else if (params.source.isCachedOnAllDebrid && !params.source.isCachedOnTorBox && hasAllDebrid) {
-    order.push('ALLDEBRID');
-    if (hasTorBox) order.push('TORBOX');
-  } else if (params.settings.preferredDebrid === 'ALLDEBRID') {
-    if (hasAllDebrid) order.push('ALLDEBRID');
-    if (hasTorBox) order.push('TORBOX');
-  } else {
-    if (hasTorBox) order.push('TORBOX');
-    if (hasAllDebrid) order.push('ALLDEBRID');
-  }
+  const magnet =
+    params.source.magnetUrl ||
+    (params.source.infoHash ? `magnet:?xt=urn:btih:${params.source.infoHash}` : null);
+  if (!magnet) throw new Error('Source invalide : aucun magnet ou hash disponible.');
 
-  let lastErr: unknown = null;
-  for (const provider of order) {
-    try {
-      if (provider === 'ALLDEBRID') {
-        return await resolveWithAllDebrid({
-          source: params.source,
-          title: params.title,
-          subtitle: params.subtitle,
-          apiKey: allDebridKey,
-          season: params.season,
-          episode: params.episode,
-        });
+  const effectiveSeason = params.source.resolvedSeason ?? params.season;
+  const effectiveEpisode = params.source.resolvedEpisode ?? params.episode;
+
+  // Résolution AllDebrid
+  if (provider === 'alldebrid') {
+    let existingId: number | null = null;
+    if (params.source.infoHash) {
+      try {
+        const mine = await getMyAllDebridMagnets(apiKey);
+        const found = mine.find(
+          (m) => m.hash.toLowerCase() === params.source.infoHash?.toLowerCase() && m.ready,
+        );
+        if (found) existingId = found.id;
+      } catch {
+        existingId = null;
       }
-      return await resolveWithTorBox({
-        source: params.source,
-        title: params.title,
-        subtitle: params.subtitle,
-        apiKey: torBoxKey,
-        season: params.season,
-        episode: params.episode,
-      });
-    } catch (err) {
-      lastErr = err;
+    }
+
+    let magnetId: number;
+    let isReady = existingId != null;
+    if (existingId != null) {
+      magnetId = existingId;
+    } else {
+      const uploaded = await uploadAllDebridMagnet(apiKey, magnet);
+      magnetId = uploaded.id;
+      isReady = uploaded.ready;
+    }
+
+    const resolved = await resolveStreamUrlForAllDebridMagnet(
+      apiKey,
+      magnetId,
+      params.source.fileName,
+      effectiveSeason,
+      effectiveEpisode,
+    );
+
+    return {
+      streamUrl: resolved.streamUrl,
+      title: params.title,
+      subtitle: params.subtitle,
+      torrentId: resolved.magnetId,
+      infoHash: params.source.infoHash,
+      isFromCache: isReady || params.source.isCachedOnDebrid,
+      source: params.source,
+    };
+  }
+
+  // Résolution TorBox
+  let existingId: number | null = null;
+  if (params.source.infoHash) {
+    try {
+      const mine = await getMyTorBoxTorrents(apiKey);
+      const found = mine.find(
+        (t) => t.hash.toLowerCase() === params.source.infoHash?.toLowerCase() && t.files.length > 0,
+      );
+      if (found) existingId = found.id;
+    } catch {
+      existingId = null;
     }
   }
 
-  throw lastErr instanceof Error
-    ? lastErr
-    : new Error('Impossible de résoudre le flux via TorBox / AllDebrid.');
+  const torrentId = existingId != null ? existingId : await createTorBoxMagnet(apiKey, magnet, 1);
+
+  const resolved = await resolveStreamUrlForTorBoxTorrent(
+    apiKey,
+    torrentId,
+    params.source.fileIdx,
+    params.source.fileName,
+    effectiveSeason,
+    effectiveEpisode,
+  );
+
+  return {
+    streamUrl: resolved.streamUrl,
+    title: params.title,
+    subtitle: params.subtitle,
+    torrentId: resolved.torrentId,
+    fileId: resolved.fileId,
+    infoHash: params.source.infoHash,
+    isFromCache: params.source.isCachedOnDebrid || existingId != null,
+    source: params.source,
+  };
 }

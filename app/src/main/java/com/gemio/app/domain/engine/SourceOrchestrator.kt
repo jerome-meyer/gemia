@@ -162,12 +162,14 @@ class SourceOrchestrator(
             }
         }
 
+        val effectiveSeason = source.resolvedSeason ?: season
+        val effectiveEpisode = source.resolvedEpisode ?: episode
         var lastError: Throwable? = null
         for (provider in providerOrder) {
             val attempt = runCatching {
                 when (provider) {
-                    DebridProvider.TORBOX -> resolveWithTorBox(source, title, subtitle, settings.torBoxApiKey, season, episode)
-                    DebridProvider.ALLDEBRID -> resolveWithAllDebrid(source, title, subtitle, settings.allDebridApiKey, season, episode)
+                    DebridProvider.TORBOX -> resolveWithTorBox(source, title, subtitle, settings.torBoxApiKey, effectiveSeason, effectiveEpisode)
+                    DebridProvider.ALLDEBRID -> resolveWithAllDebrid(source, title, subtitle, settings.allDebridApiKey, effectiveSeason, effectiveEpisode)
                 }
             }
             if (attempt.isSuccess) return attempt.getOrThrow()

@@ -75,6 +75,8 @@ import com.gemio.app.ui.theme.LocalHazeState
 import com.gemio.app.ui.theme.glassPaddingForTv
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private val DetailBackdropFade = Brush.verticalGradient(
@@ -108,6 +110,8 @@ fun DetailScreen(
     var selectedProviders by remember { mutableStateOf<Set<ProviderFilter>>(emptySet()) }
     var displayedSources by remember { mutableStateOf<List<StreamSource>>(emptyList()) }
     var searchingSources by remember { mutableStateOf(false) }
+    var sourceSearchJob by remember { mutableStateOf<Job?>(null) }
+    var seasonLoadJob by remember { mutableStateOf<Job?>(null) }
 
     var resolvingSourceId by remember { mutableStateOf<String?>(null) }
     var lastResolvedPlayback by remember { mutableStateOf<ResolvedPlayback?>(null) }
@@ -122,7 +126,8 @@ fun DetailScreen(
         episode: Int?
     ) {
         val currentSettings = settings ?: return
-        scope.launch {
+        sourceSearchJob?.cancel()
+        val job = scope.launch {
             searchingSources = true
             playbackError = null
             runCatching {
@@ -137,11 +142,14 @@ fun DetailScreen(
             }.onSuccess { res ->
                 searchResult = res
                 displayedSources = res.rankedSources
+                searchingSources = false
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 playbackError = err.message ?: "Erreur lors de la recherche des sources"
+                searchingSources = false
             }
-            searchingSources = false
         }
+        sourceSearchJob = job
     }
 
     LaunchedEffect(tmdbId, mediaType, settings?.tmdbApiKey) {
@@ -198,12 +206,16 @@ fun DetailScreen(
         lastResolvedPlayback = playback
 
         scope.launch {
-            val progressKey = if (curDetail.item.mediaType == MediaType.MOVIE) {
-                "movie:${curDetail.item.id}"
+            val ep = selectedEpisode
+            val savedPos = if (curDetail.item.mediaType == MediaType.MOVIE) {
+                container.database.watchProgressDao().getByKey("movie:${curDetail.item.id}")?.positionMs ?: 0L
             } else {
-                "tv:${curDetail.item.id}:${selectedEpisode?.seasonNumber ?: 1}:${selectedEpisode?.episodeNumber ?: 1}"
+                val primaryKey = "tv:${curDetail.item.id}:${ep?.seasonNumber ?: 1}:${ep?.episodeNumber ?: 1}"
+                val legacyTmdbKey = ep?.let { "tv:${curDetail.item.id}:${it.tmdbSeasonNumber}:${it.tmdbEpisodeNumber}" }
+                container.database.watchProgressDao().getByKey(primaryKey)?.positionMs
+                    ?: legacyTmdbKey?.takeIf { it != primaryKey }?.let { container.database.watchProgressDao().getByKey(it)?.positionMs }
+                    ?: 0L
             }
-            val savedPos = container.database.watchProgressDao().getByKey(progressKey)?.positionMs ?: 0L
 
             when {
                 forceInternal || curSettings.playerMode == PlayerMode.INTERNAL_MEDIA3 -> {
@@ -217,8 +229,10 @@ fun DetailScreen(
                         mediaType = curDetail.item.mediaType,
                         posterPath = curDetail.item.posterPath,
                         backdropPath = curDetail.item.backdropPath,
-                        season = selectedEpisode?.seasonNumber,
-                        episode = selectedEpisode?.episodeNumber,
+                        season = ep?.seasonNumber,
+                        episode = ep?.episodeNumber,
+                        traktSeason = ep?.tmdbSeasonNumber,
+                        traktEpisode = ep?.tmdbEpisodeNumber,
                         startPositionMs = savedPos,
                         infoHash = playback.infoHash,
                         fileId = playback.fileId
@@ -251,7 +265,7 @@ fun DetailScreen(
             playbackError = null
             val ep = selectedEpisode
             val fullTitle = curDetail.item.title
-            val sub = ep?.let { "${it.code} · ${it.name}" }
+            val sub = ep?.let { "${it.cardCode} · ${it.name}" }
             runCatching {
                 container.sourceOrchestrator.resolvePlayback(
                     source = source,
@@ -284,7 +298,7 @@ fun DetailScreen(
                 val resolved = container.sourceOrchestrator.resolvePlayback(
                     source = source,
                     title = curDetail.item.title,
-                    subtitle = ep?.let { "${it.code} · ${it.name}" },
+                    subtitle = ep?.let { "${it.cardCode} · ${it.name}" },
                     settings = curSettings,
                     season = ep?.seasonNumber,
                     episode = ep?.episodeNumber
@@ -506,7 +520,8 @@ fun DetailScreen(
                                         onClick = {
                                             selectedSeason = season.seasonNumber
                                             val key = settings?.tmdbApiKey.orEmpty()
-                                            scope.launch {
+                                            seasonLoadJob?.cancel()
+                                            seasonLoadJob = scope.launch {
                                                 runCatching {
                                                     container.tmdbApi.getSeasonEpisodes(key, tmdbId, season.seasonNumber)
                                                 }.onSuccess { eps ->
@@ -515,6 +530,8 @@ fun DetailScreen(
                                                     selectedEpisode?.let { ep ->
                                                         runSourceSearch(curDetail, ep.seasonNumber, ep.episodeNumber)
                                                     }
+                                                }.onFailure { err ->
+                                                    if (err is CancellationException) throw err
                                                 }
                                             }
                                         }
@@ -541,7 +558,7 @@ fun DetailScreen(
                                     ) {
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(
-                                                text = ep.code,
+                                                text = ep.cardCode,
                                                 color = if (isSel) Color.White else GemioColors.TextMuted,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold

@@ -1,6 +1,5 @@
 package com.gemio.app.ui.navigation
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,7 +13,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -23,33 +21,32 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavType
@@ -60,42 +57,34 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.gemio.app.AppContainer
 import com.gemio.app.domain.model.MediaType
+import com.gemio.app.ui.components.RecommendSheet
 import com.gemio.app.ui.screens.detail.DetailScreen
 import com.gemio.app.ui.screens.home.HomeScreen
 import com.gemio.app.ui.screens.library.LibraryScreen
 import com.gemio.app.ui.screens.search.SearchScreen
 import com.gemio.app.ui.screens.settings.SettingsScreen
 import com.gemio.app.ui.theme.AppleSprings
-import com.gemio.app.ui.theme.BottomGlassScrollEdge
 import com.gemio.app.ui.theme.GemioColors
-import com.gemio.app.ui.theme.GlassVariant
-import com.gemio.app.ui.theme.Ios26GlassSheen
-import com.gemio.app.ui.theme.Ios26RegularGlassStyle
-import com.gemio.app.ui.theme.Ios26SpecularRim
-import com.gemio.app.ui.theme.LiquidGlassOrb
 import com.gemio.app.ui.theme.LocalHazeState
-import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 
 private data class NavDestination(
     val route: String,
     val label: String,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val isAccentAction: Boolean = false
 )
 
-private val primaryCapsuleTabs = listOf(
-    NavDestination("home", "Explorer", Icons.Rounded.Home),
-    NavDestination("library", "Biblio", Icons.Rounded.VideoLibrary),
-    NavDestination("settings", "Réglages", Icons.Rounded.Settings)
-)
-
-private val allRailDestinations = listOf(
-    NavDestination("home", "Explorer", Icons.Rounded.Home),
+private val phoneBottomDestinations = listOf(
+    NavDestination("home", "Accueil", Icons.Rounded.Home),
     NavDestination("search", "Recherche", Icons.Rounded.Search),
-    NavDestination("library", "Biblio", Icons.Rounded.VideoLibrary),
+    NavDestination("recommend", "Idée soir", Icons.Rounded.Casino, isAccentAction = true),
+    NavDestination("library", "Ma Liste", Icons.Rounded.Bookmark),
     NavDestination("settings", "Réglages", Icons.Rounded.Settings)
 )
+
+private val topLevelRoutes = setOf("home", "search", "library", "settings")
 
 @Composable
 fun GemioRootShell(
@@ -106,10 +95,15 @@ fun GemioRootShell(
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: "home"
-    val showChrome = allRailDestinations.any { it.route == currentRoute }
+    val showChrome = currentRoute in topLevelRoutes
     val hazeState = rememberHazeState()
+    var recommenderOpen by remember { mutableStateOf(false) }
 
     fun navigateTopLevel(route: String) {
+        if (route == "recommend") {
+            recommenderOpen = true
+            return
+        }
         val activeRoute = navController.currentDestination?.route
         if (activeRoute == route) return
         if (route == "home") {
@@ -139,9 +133,8 @@ fun GemioRootShell(
                 .fillMaxSize()
                 .background(GemioColors.DeepVoid)
         ) {
-            // Sidebar Liquid Glass (Tablette & Freebox Pop Android TV)
             if (useSideRail && showChrome) {
-                Ios26LiquidGlassSideRail(
+                NetflixSideRail(
                     currentRoute = currentRoute,
                     isTv = isTv,
                     onSelect = ::navigateTopLevel
@@ -149,7 +142,6 @@ fun GemioRootShell(
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                // Tout le contenu des écrans alimente le flou temps réel Haze
                 NavHost(
                     navController = navController,
                     startDestination = "home",
@@ -164,6 +156,11 @@ fun GemioRootShell(
                             container = container,
                             isTv = isTv,
                             onOpenDetail = { id, type -> navController.navigate("detail/${type.name}/$id") },
+                            onOpenSearch = {
+                                container.focusSearchOnOpen = true
+                                navigateTopLevel("search")
+                            },
+                            onOpenRecommender = { recommenderOpen = true },
                             onOpenSettings = { navigateTopLevel("settings") }
                         )
                     }
@@ -171,7 +168,8 @@ fun GemioRootShell(
                         SearchScreen(
                             container = container,
                             isTv = isTv,
-                            onOpenDetail = { id, type -> navController.navigate("detail/${type.name}/$id") }
+                            onOpenDetail = { id, type -> navController.navigate("detail/${type.name}/$id") },
+                            onOpenRecommender = { recommenderOpen = true }
                         )
                     }
                     composable("library") {
@@ -187,7 +185,6 @@ fun GemioRootShell(
                             isTv = isTv
                         )
                     }
-                    // Transition spatiale symétrique (§7) : entre par la droite, ressort par la droite
                     composable(
                         route = "detail/{mediaType}/{tmdbId}",
                         arguments = listOf(
@@ -219,18 +216,91 @@ fun GemioRootShell(
                     }
                 }
 
-                // Signature iOS 26 Smartphone :
-                // Scroll Edge Fade + Pilule Liquid Glass (flou temps réel + indicateur glissant à ressort)
-                // + Orbe circulaire Recherche détaché à droite !
+                // Barre de navigation inférieure style Netflix (identique à la version Web mobile)
                 if (!useSideRail && showChrome) {
-                    BottomGlassScrollEdge(modifier = Modifier.align(Alignment.BottomCenter))
-                    Ios26FloatingTabBarRow(
+                    NetflixMobileBottomBar(
                         currentRoute = currentRoute,
-                        onSelect = ::navigateTopLevel,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 18.dp, vertical = 12.dp)
+                        onSelect = { route ->
+                            if (route == "search") {
+                                container.focusSearchOnOpen = true
+                            }
+                            navigateTopLevel(route)
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+            }
+        }
+
+        // Modale « Propose-moi un film / série / animé » accessible depuis toute l'app
+        RecommendSheet(
+            open = recommenderOpen,
+            container = container,
+            onDismiss = { recommenderOpen = false },
+            onOpenDetail = { id, type -> navController.navigate("detail/${type.name}/$id") },
+            onOpenSettings = { navigateTopLevel("settings") }
+        )
+    }
+}
+
+@Composable
+private fun NetflixMobileBottomBar(
+    currentRoute: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xF50B0B0E))
+            .navigationBarsPadding()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color(0x16FFFFFF))
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            phoneBottomDestinations.forEach { dest ->
+                val selected = currentRoute == dest.route
+                val tint = when {
+                    dest.isAccentAction -> GemioColors.NetflixRedSoft
+                    selected -> Color.White
+                    else -> Color(0x88FFFFFF)
+                }
+                val interactionSource = remember { MutableInteractionSource() }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 50.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(interactionSource = interactionSource, indication = null) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(dest.route)
+                        }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+                ) {
+                    Icon(
+                        imageVector = dest.icon,
+                        contentDescription = dest.label,
+                        tint = tint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = dest.label,
+                        color = tint,
+                        fontSize = 10.sp,
+                        fontWeight = if (selected || dest.isAccentAction) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
                     )
                 }
             }
@@ -239,171 +309,60 @@ fun GemioRootShell(
 }
 
 @Composable
-private fun Ios26FloatingTabBarRow(
-    currentRoute: String,
-    onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val hazeState = LocalHazeState.current
-    val haptic = LocalHapticFeedback.current
-    val selectedIdx = primaryCapsuleTabs.indexOfFirst { it.route == currentRoute }
-    val isSearchActive = currentRoute == "search"
-
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Pilule Liquid Glass principale (Explorer / Biblio / Réglages)
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .height(62.dp)
-                .shadow(22.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
-                .clip(CircleShape)
-                .then(
-                    if (hazeState != null) {
-                        Modifier.hazeEffect(state = hazeState, style = Ios26RegularGlassStyle)
-                    } else {
-                        Modifier.background(GemioColors.GlassBase)
-                    }
-                )
-                .background(Ios26GlassSheen)
-                .border(BorderStroke(0.9.dp, Ios26SpecularRim), CircleShape)
-                .padding(5.dp)
-        ) {
-            val tabWidth = maxWidth / primaryCapsuleTabs.size
-
-            // Bulle interne glissante à ressort physique (phase layout, zéro recomposition)
-            if (selectedIdx >= 0) {
-                val indicatorOffset by animateDpAsState(
-                    targetValue = tabWidth * selectedIdx,
-                    animationSpec = AppleSprings.momentum(),
-                    label = "ios26_tab_pill_offset"
-                )
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(indicatorOffset.roundToPx(), 0) }
-                        .width(tabWidth)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(Color(0x2BFFFFFF))
-                        .border(0.75.dp, Color(0x52FFFFFF), CircleShape)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                primaryCapsuleTabs.forEach { dest ->
-                    val selected = currentRoute == dest.route
-                    val interactionSource = remember { MutableInteractionSource() }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .clickable(interactionSource = interactionSource, indication = null) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(dest.route)
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
-                    ) {
-                        Icon(
-                            imageVector = dest.icon,
-                            contentDescription = dest.label,
-                            tint = if (selected) Color.White else GemioColors.TextSecondary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                        Text(
-                            text = dest.label,
-                            color = if (selected) Color.White else GemioColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-
-        // Orbe circulaire Recherche détaché (signature iOS 26)
-        LiquidGlassOrb(
-            onClick = { onSelect("search") },
-            size = 62.dp,
-            selected = isSearchActive,
-            variant = GlassVariant.REGULAR
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = "Rechercher",
-                tint = if (isSearchActive) Color.Black else Color.White,
-                modifier = Modifier.size(25.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun Ios26LiquidGlassSideRail(
+private fun NetflixSideRail(
     currentRoute: String,
     isTv: Boolean,
     onSelect: (String) -> Unit
 ) {
-    val hazeState = LocalHazeState.current
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(28.dp)
+    val shape = RoundedCornerShape(24.dp)
 
     Column(
         modifier = Modifier
             .fillMaxHeight()
             .width(if (isTv) 128.dp else 94.dp)
             .padding(12.dp)
-            .shadow(18.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
             .clip(shape)
-            .then(
-                if (hazeState != null) {
-                    Modifier.hazeEffect(state = hazeState, style = Ios26RegularGlassStyle)
-                } else {
-                    Modifier.background(GemioColors.GlassBase)
-                }
-            )
-            .background(Ios26GlassSheen)
-            .border(BorderStroke(0.9.dp, Ios26SpecularRim), shape)
+            .background(GemioColors.SurfaceGrouped)
+            .border(BorderStroke(1.dp, Color(0x18FFFFFF)), shape)
             .padding(vertical = 22.dp, horizontal = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = "Gemio",
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = 16.sp,
-            letterSpacing = (-0.3).sp,
+            text = "GEMIO",
+            color = GemioColors.NetflixRed,
+            fontWeight = FontWeight.Black,
+            fontSize = 18.sp,
+            letterSpacing = 1.4.sp,
             modifier = Modifier.padding(bottom = 14.dp)
         )
-        allRailDestinations.forEach { dest ->
+        phoneBottomDestinations.forEach { dest ->
             val selected = currentRoute == dest.route
             val interactionSource = remember { MutableInteractionSource() }
             val focused by interactionSource.collectIsFocusedAsState()
+            val tint = when {
+                dest.isAccentAction -> GemioColors.NetflixRedSoft
+                selected || focused -> Color.White
+                else -> GemioColors.TextSecondary
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 56.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(
                         when {
-                            focused -> Color(0x38FFFFFF)
-                            selected -> Color(0x26FFFFFF)
+                            focused -> Color(0x33FFFFFF)
+                            selected -> Color(0x20FFFFFF)
+                            dest.isAccentAction -> GemioColors.NetflixRed.copy(alpha = 0.14f)
                             else -> Color.Transparent
                         }
                     )
                     .border(
-                        width = if (focused) 2.dp else if (selected) 0.75.dp else 0.dp,
-                        color = if (focused) Color.White else if (selected) Color(0x4DFFFFFF) else Color.Transparent,
-                        shape = RoundedCornerShape(16.dp)
+                        width = if (focused) 2.dp else if (selected) 1.dp else 0.dp,
+                        color = if (focused) Color.White else if (selected) GemioColors.NetflixRed else Color.Transparent,
+                        shape = RoundedCornerShape(14.dp)
                     )
                     .clickable(interactionSource = interactionSource, indication = null) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -416,14 +375,14 @@ private fun Ios26LiquidGlassSideRail(
                 Icon(
                     imageVector = dest.icon,
                     contentDescription = dest.label,
-                    tint = if (selected || focused) Color.White else GemioColors.TextSecondary,
+                    tint = tint,
                     modifier = Modifier.size(22.dp)
                 )
                 Text(
                     text = dest.label,
-                    color = if (selected || focused) Color.White else GemioColors.TextSecondary,
+                    color = tint,
                     fontSize = 11.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    fontWeight = if (selected || dest.isAccentAction) FontWeight.Bold else FontWeight.Medium
                 )
             }
         }
