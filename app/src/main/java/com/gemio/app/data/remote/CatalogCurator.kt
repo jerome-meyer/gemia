@@ -400,7 +400,8 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             title = "Grands films d’animation japonais",
             categories = setOf(CatalogCategory.ALL, CatalogCategory.ANIME, CatalogCategory.MOVIE),
             endpoint = "discover/movie",
-            mediaType = MediaType.ANIME,
+            // IMPORTANT : discover/movie renvoie des IDs de FILMS TMDB (/movie/{id})
+            mediaType = MediaType.MOVIE,
             maxPage = 2,
             params = {
                 mapOf(

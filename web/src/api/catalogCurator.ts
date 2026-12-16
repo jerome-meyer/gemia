@@ -412,7 +412,9 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     title: 'Grands films d’animation japonais',
     categories: ['ALL', 'ANIME', 'MOVIE'],
     endpoint: 'discover/movie',
-    mediaType: 'ANIME',
+    // IMPORTANT : endpoint discover/movie renvoie des IDs de FILMS TMDB (/movie/{id}),
+    // jamais des IDs de séries (/tv/{id}) qui provoqueraient des 404 ou un mauvais titre.
+    mediaType: 'MOVIE',
     maxPage: 2,
     params: () => ({
       with_genres: '16',
