@@ -1,15 +1,14 @@
 import { detectNetworkProfile, rankAndFilterStreams } from '../engine/streamRanker.ts';
-import { getActiveDebridApiKey, resolveActiveDebridProvider } from '../store/useGemioStore.ts';
-import {
-  debridProviderLabel,
-  type AppSettings,
-  type DebridProvider,
-  type MediaDetail,
-  type NetworkProfile,
-  type ResolvedPlayback,
-  type StreamFilterMode,
-  type StreamSource,
-  type StremioAddonConfig,
+import { resolveActiveDebridProvider } from '../store/useGemioStore.ts';
+import type {
+  AppSettings,
+  DebridProvider,
+  MediaDetail,
+  NetworkProfile,
+  ResolvedPlayback,
+  StreamFilterMode,
+  StreamSource,
+  StremioAddonConfig,
 } from '../types/models.ts';
 import {
   getMyAllDebridMagnets,
@@ -134,11 +133,11 @@ export async function resolvePlaybackSource(params: {
     };
   }
 
-  const provider = resolveActiveDebridProvider(params.settings);
-  const apiKey = getActiveDebridApiKey(params.settings);
-  if (!apiKey) {
+  const tbKey = params.settings.torBoxApiKey.trim();
+  const adKey = params.settings.allDebridApiKey.trim();
+  if (!tbKey && !adKey) {
     throw new Error(
-      `Configurez votre clé API ${debridProviderLabel(provider)} dans Réglages pour lancer la lecture.`,
+      'Configurez votre clé API TorBox ou AllDebrid dans Réglages pour lancer la lecture.',
     );
   }
 
@@ -150,83 +149,110 @@ export async function resolvePlaybackSource(params: {
   const effectiveSeason = params.source.resolvedSeason ?? params.season;
   const effectiveEpisode = params.source.resolvedEpisode ?? params.episode;
 
-  // Résolution AllDebrid
-  if (provider === 'alldebrid') {
-    let existingId: number | null = null;
-    if (params.source.infoHash) {
-      try {
-        const mine = await getMyAllDebridMagnets(apiKey);
-        const found = mine.find(
-          (m) => m.hash.toLowerCase() === params.source.infoHash?.toLowerCase() && m.ready,
-        );
-        if (found) existingId = found.id;
-      } catch {
-        existingId = null;
-      }
-    }
-
-    let magnetId: number;
-    let isReady = existingId != null;
-    if (existingId != null) {
-      magnetId = existingId;
-    } else {
-      const uploaded = await uploadAllDebridMagnet(apiKey, magnet);
-      magnetId = uploaded.id;
-      isReady = uploaded.ready;
-    }
-
-    const resolved = await resolveStreamUrlForAllDebridMagnet(
-      apiKey,
-      magnetId,
-      params.source.fileName,
-      effectiveSeason,
-      effectiveEpisode,
-    );
-
-    return {
-      streamUrl: resolved.streamUrl,
-      title: params.title,
-      subtitle: params.subtitle,
-      torrentId: resolved.magnetId,
-      infoHash: params.source.infoHash,
-      isFromCache: isReady || params.source.isCachedOnDebrid,
-      source: params.source,
-    };
+  // Ordre intelligent identique à Android : priorise le débrideur où la source est déjà en cache
+  const providerOrder: DebridProvider[] = [];
+  if (params.source.isCachedOnTorBox && !params.source.isCachedOnAllDebrid && tbKey) {
+    providerOrder.push('torbox');
+    if (adKey) providerOrder.push('alldebrid');
+  } else if (params.source.isCachedOnAllDebrid && !params.source.isCachedOnTorBox && adKey) {
+    providerOrder.push('alldebrid');
+    if (tbKey) providerOrder.push('torbox');
+  } else if (resolveActiveDebridProvider(params.settings) === 'alldebrid') {
+    if (adKey) providerOrder.push('alldebrid');
+    if (tbKey) providerOrder.push('torbox');
+  } else {
+    if (tbKey) providerOrder.push('torbox');
+    if (adKey) providerOrder.push('alldebrid');
   }
 
-  // Résolution TorBox
-  let existingId: number | null = null;
-  if (params.source.infoHash) {
+  let lastError: unknown = null;
+  for (const provider of providerOrder) {
     try {
-      const mine = await getMyTorBoxTorrents(apiKey);
-      const found = mine.find(
-        (t) => t.hash.toLowerCase() === params.source.infoHash?.toLowerCase() && t.files.length > 0,
+      if (provider === 'alldebrid') {
+        let existingId: number | null = null;
+        if (params.source.infoHash) {
+          try {
+            const mine = await getMyAllDebridMagnets(adKey);
+            const found = mine.find(
+              (m) => m.hash.toLowerCase() === params.source.infoHash?.toLowerCase() && m.ready,
+            );
+            if (found) existingId = found.id;
+          } catch {
+            existingId = null;
+          }
+        }
+
+        let magnetId: number;
+        let isReady = existingId != null;
+        if (existingId != null) {
+          magnetId = existingId;
+        } else {
+          const uploaded = await uploadAllDebridMagnet(adKey, magnet);
+          magnetId = uploaded.id;
+          isReady = uploaded.ready;
+        }
+
+        const resolved = await resolveStreamUrlForAllDebridMagnet(
+          adKey,
+          magnetId,
+          params.source.fileName,
+          effectiveSeason,
+          effectiveEpisode,
+        );
+
+        return {
+          streamUrl: resolved.streamUrl,
+          title: params.title,
+          subtitle: params.subtitle,
+          torrentId: resolved.magnetId,
+          infoHash: params.source.infoHash,
+          isFromCache: isReady || Boolean(params.source.isCachedOnAllDebrid),
+          source: params.source,
+        };
+      }
+
+      // Résolution TorBox
+      let existingId: number | null = null;
+      if (params.source.infoHash) {
+        try {
+          const mine = await getMyTorBoxTorrents(tbKey);
+          const found = mine.find(
+            (t) =>
+              t.hash.toLowerCase() === params.source.infoHash?.toLowerCase() && t.files.length > 0,
+          );
+          if (found) existingId = found.id;
+        } catch {
+          existingId = null;
+        }
+      }
+
+      const torrentId = existingId != null ? existingId : await createTorBoxMagnet(tbKey, magnet, 1);
+
+      const resolved = await resolveStreamUrlForTorBoxTorrent(
+        tbKey,
+        torrentId,
+        params.source.fileIdx,
+        params.source.fileName,
+        effectiveSeason,
+        effectiveEpisode,
       );
-      if (found) existingId = found.id;
-    } catch {
-      existingId = null;
+
+      return {
+        streamUrl: resolved.streamUrl,
+        title: params.title,
+        subtitle: params.subtitle,
+        torrentId: resolved.torrentId,
+        fileId: resolved.fileId,
+        infoHash: params.source.infoHash,
+        isFromCache: Boolean(params.source.isCachedOnTorBox) || existingId != null,
+        source: params.source,
+      };
+    } catch (err) {
+      lastError = err;
     }
   }
 
-  const torrentId = existingId != null ? existingId : await createTorBoxMagnet(apiKey, magnet, 1);
-
-  const resolved = await resolveStreamUrlForTorBoxTorrent(
-    apiKey,
-    torrentId,
-    params.source.fileIdx,
-    params.source.fileName,
-    effectiveSeason,
-    effectiveEpisode,
-  );
-
-  return {
-    streamUrl: resolved.streamUrl,
-    title: params.title,
-    subtitle: params.subtitle,
-    torrentId: resolved.torrentId,
-    fileId: resolved.fileId,
-    infoHash: params.source.infoHash,
-    isFromCache: params.source.isCachedOnDebrid || existingId != null,
-    source: params.source,
-  };
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Impossible de résoudre le flux via TorBox / AllDebrid.');
 }

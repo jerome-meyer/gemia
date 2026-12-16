@@ -133,13 +133,15 @@ export async function createTorBoxFromBytes(
   return id;
 }
 
-function parseTorrent(raw: Record<string, unknown>): TorBoxTorrent | null {
+export function parseTorBoxTorrent(raw: Record<string, unknown>): TorBoxTorrent | null {
   const id = Number(raw.id ?? 0);
   if (!id) return null;
   const rawFiles = Array.isArray(raw.files) ? (raw.files as Record<string, unknown>[]) : [];
   const files: TorBoxFile[] = rawFiles
-    .map((f) => {
-      const fid = Number(f.id ?? 0);
+    .map((f): TorBoxFile | null => {
+      if (f.id === undefined || f.id === null || f.id === '') return null;
+      const fid = Number(f.id);
+      if (!Number.isFinite(fid) || fid < 0) return null;
       const name = String(f.name ?? 'video.mkv');
       return {
         id: fid,
@@ -148,7 +150,7 @@ function parseTorrent(raw: Record<string, unknown>): TorBoxTorrent | null {
         sizeBytes: Number(f.size ?? 0),
       };
     })
-    .filter((f) => f.id > 0);
+    .filter((f): f is TorBoxFile => f !== null);
   return {
     id,
     hash: String(raw.hash ?? '').toLowerCase(),
@@ -168,7 +170,7 @@ export async function getMyTorBoxTorrents(apiKey: string): Promise<TorBoxTorrent
     `${BASE}/torrents/mylist?bypass_cache=true`,
     apiKey,
   );
-  return (res.data ?? []).map(parseTorrent).filter((t): t is TorBoxTorrent => t !== null);
+  return (res.data ?? []).map(parseTorBoxTorrent).filter((t): t is TorBoxTorrent => t !== null);
 }
 
 export async function getTorBoxTorrentById(
@@ -179,8 +181,8 @@ export async function getTorBoxTorrentById(
     `${BASE}/torrents/mylist?id=${torrentId}&bypass_cache=true`,
     apiKey,
   );
-  if (Array.isArray(res.data)) return res.data[0] ? parseTorrent(res.data[0]) : null;
-  return res.data ? parseTorrent(res.data) : null;
+  if (Array.isArray(res.data)) return res.data[0] ? parseTorBoxTorrent(res.data[0]) : null;
+  return res.data ? parseTorBoxTorrent(res.data) : null;
 }
 
 export async function deleteTorBoxTorrent(apiKey: string, torrentId: number): Promise<void> {

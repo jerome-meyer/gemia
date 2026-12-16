@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { flattenAllDebridFiles, selectBestAllDebridFile } from '../src/api/alldebrid.ts';
+import { parseTorBoxTorrent, selectBestVideoFile } from '../src/api/torbox.ts';
 import {
   parseCinemetaSeriesPayload,
   resolveCinemetaOffset,
@@ -203,4 +204,30 @@ test('resolveActiveDebridProvider et buildContinueWatchingList fonctionnent', ()
     },
   ];
   assert.equal(buildContinueWatchingList(entries).length, 0);
+});
+
+test('parseTorBoxTorrent conserve le fichier unique avec id = 0 (épisodes d’animés)', () => {
+  const parsed = parseTorBoxTorrent({
+    id: 4242,
+    hash: 'ABCDEF1234567890ABCDEF1234567890ABCDEF12',
+    name: '[SubsPlease] Anime - 01 (1080p).mkv',
+    size: 1_400_000_000,
+    progress: 1,
+    download_state: 'cached',
+    cached: true,
+    active: true,
+    files: [
+      {
+        id: 0,
+        name: '[SubsPlease] Anime - 01 (1080p).mkv',
+        short_name: '[SubsPlease] Anime - 01 (1080p).mkv',
+        size: 1_400_000_000,
+      },
+    ],
+  });
+  assert.ok(parsed);
+  assert.equal(parsed.files.length, 1);
+  assert.equal(parsed.files[0].id, 0);
+  const picked = selectBestVideoFile(parsed.files, 0, null, 1, 1);
+  assert.equal(picked?.id, 0);
 });
