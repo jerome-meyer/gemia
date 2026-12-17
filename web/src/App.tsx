@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CatalogCategory } from './api/catalogCurator.ts';
+import {
+  computeNextEpisodeTarget,
+  resolveNextEpisodeSameProvider,
+} from './api/orchestrator.ts';
 import { FallbackPlayerSheet } from './components/FallbackPlayerSheet.tsx';
 import type { NavTab } from './components/LiquidGlassNav.tsx';
 import { NativeVideoModal } from './components/NativeVideoModal.tsx';
@@ -63,6 +67,8 @@ export function App() {
   const [searchShelvesCache, setSearchShelvesCache] = useState<DiscoveryShelf[] | null>(null);
 
   const [nativePlayback, setNativePlayback] = useState<ActivePlaybackContext | null>(null);
+  const [resolvingNextEpisode, setResolvingNextEpisode] = useState(false);
+  const [detailNotice, setDetailNotice] = useState<string | null>(null);
   const [fallbackPlayback, setFallbackPlayback] = useState<ActivePlaybackContext | null>(() =>
     preview === 'sheet'
       ? { playback: DEMO_PLAYBACK, detail: DEMO_DETAIL, season: null, episode: null }
@@ -152,6 +158,7 @@ export function App() {
   const handleOpenMedia = useCallback(
     (item: MediaItem, initialSeason?: number | null, initialEpisode?: number | null) => {
       savedScrollRef.current = window.scrollY;
+      setDetailNotice(null);
       const target: SelectedMediaTarget = { item, initialSeason, initialEpisode };
       setSelectedTarget(target);
       pushHistory(activeTab, activeCategory, target);
@@ -159,6 +166,59 @@ export function App() {
     },
     [activeCategory, activeTab, pushHistory],
   );
+
+  const nextEpisodeTarget = useMemo(
+    () =>
+      computeNextEpisodeTarget(
+        nativePlayback?.detail ?? null,
+        nativePlayback?.season ?? null,
+        nativePlayback?.episode ?? null,
+      ),
+    [nativePlayback?.detail, nativePlayback?.episode, nativePlayback?.season],
+  );
+
+  const handlePlayNextEpisode = useCallback(async () => {
+    if (!nativePlayback?.detail || !nextEpisodeTarget || resolvingNextEpisode) return;
+    const { detail, playback } = nativePlayback;
+    setResolvingNextEpisode(true);
+    try {
+      const nextResolved = await resolveNextEpisodeSameProvider({
+        detail,
+        currentPlayback: playback,
+        nextSeason: nextEpisodeTarget.season,
+        nextEpisode: nextEpisodeTarget.episode,
+        settings: store.settings,
+        addons: store.addons,
+      });
+
+      if (nextResolved) {
+        setDetailNotice(null);
+        setSelectedTarget({
+          item: detail.item,
+          initialSeason: nextEpisodeTarget.season,
+          initialEpisode: nextEpisodeTarget.episode,
+        });
+        setNativePlayback({
+          playback: nextResolved,
+          detail,
+          season: nextEpisodeTarget.season,
+          episode: nextEpisodeTarget.episode,
+        });
+      } else {
+        setNativePlayback(null);
+        setSelectedTarget({
+          item: detail.item,
+          initialSeason: nextEpisodeTarget.season,
+          initialEpisode: nextEpisodeTarget.episode,
+        });
+        setDetailNotice(
+          `Aucune source trouvée chez ${playback.source.providerBadge} pour ${nextEpisodeTarget.code} — choisissez votre source ci-dessous.`,
+        );
+      }
+    } finally {
+      setResolvingNextEpisode(false);
+    }
+  }, [nativePlayback, nextEpisodeTarget, resolvingNextEpisode, store.addons, store.settings]);
 
   const handleBackFromDetail = useCallback(() => {
     setSelectedTarget(null);
@@ -285,6 +345,8 @@ export function App() {
             onOpenFallbackSheet={(playback, detail, season, episode) =>
               setFallbackPlayback({ playback, detail, season, episode })
             }
+            externalNotice={detailNotice}
+            onClearExternalNotice={() => setDetailNotice(null)}
             demoMode={demoMode}
           />
         )}
@@ -327,6 +389,9 @@ export function App() {
             setFallbackPlayback(nativePlayback);
           }
         }}
+        nextEpisodeLabel={nextEpisodeTarget?.code ?? null}
+        resolvingNextEpisode={resolvingNextEpisode}
+        onPlayNextEpisode={nextEpisodeTarget ? () => void handlePlayNextEpisode() : undefined}
       />
 
       <FallbackPlayerSheet

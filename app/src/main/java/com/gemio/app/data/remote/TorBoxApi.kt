@@ -284,6 +284,65 @@ class TorBoxApi(private val client: OkHttpClient) {
         return Triple(resolved.id, selectedFile.id, directUrl)
     }
 
+    fun findStrictEpisodeVideoFile(
+        files: List<TorBoxFile>,
+        season: Int,
+        episode: Int
+    ): TorBoxFile? {
+        val videoFiles = files.filter { file ->
+            val ext = file.shortName.substringAfterLast('.', "").lowercase()
+            ext in videoExtensions && !file.shortName.contains("sample", ignoreCase = true)
+        }
+        if (videoFiles.size <= 1) return null
+
+        val explicitSeasonEpPatterns = listOf(
+            Regex("""S0?${season}[ ._\-]?E0?${episode}\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b${season}x0?${episode}\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bS0?${season}[ ._\-]+(?:-\s*)?0?${episode}\b""", RegexOption.IGNORE_CASE),
+            Regex("""(?:Season\s*0?${season}|${season}(?:st|nd|rd|th)\s+Season)[^\n/]*?(?: - |E|Ep\.?\s?)0?${episode}\b""", RegexOption.IGNORE_CASE)
+        )
+        for (pattern in explicitSeasonEpPatterns) {
+            videoFiles.firstOrNull { pattern.containsMatchIn(it.name) }?.let { return it }
+        }
+
+        val seasonFolderRegex = Regex("""(?:\bS0?${season}\b|Season\s*0?${season}\b)""", RegexOption.IGNORE_CASE)
+        val epOnlyPatterns = listOf(
+            Regex("""\bE0?${episode}\b""", RegexOption.IGNORE_CASE),
+            Regex("""(?: - |Episode |Ep\.?\s?)0?${episode}(?:v\d)?\b""", RegexOption.IGNORE_CASE)
+        )
+        val inSeasonFolder = videoFiles.filter { seasonFolderRegex.containsMatchIn(it.name) }
+        if (inSeasonFolder.isNotEmpty()) {
+            for (pattern in epOnlyPatterns) {
+                inSeasonFolder.firstOrNull { pattern.containsMatchIn(it.shortName) || pattern.containsMatchIn(it.name) }
+                    ?.let { return it }
+            }
+        }
+
+        val hasMultipleSeasons = videoFiles.any { Regex("""\bS0?[2-9]\b|Season\s*0?[2-9]\b""", RegexOption.IGNORE_CASE).containsMatchIn(it.name) }
+        if (!hasMultipleSeasons) {
+            for (pattern in epOnlyPatterns) {
+                videoFiles.firstOrNull { pattern.containsMatchIn(it.shortName) || pattern.containsMatchIn(it.name) }
+                    ?.let { return it }
+            }
+        }
+        return null
+    }
+
+    suspend fun resolveNextEpisodeInSamePack(
+        apiKey: String,
+        torrentId: Int,
+        currentFileId: Int?,
+        nextSeason: Int,
+        nextEpisode: Int
+    ): Triple<Int, Int, String>? {
+        val torrent = getTorrentById(apiKey, torrentId) ?: return null
+        if (torrent.files.size <= 1) return null
+        val matched = findStrictEpisodeVideoFile(torrent.files, nextSeason, nextEpisode) ?: return null
+        if (currentFileId != null && matched.id == currentFileId) return null
+        val directUrl = requestDownloadLink(apiKey, torrent.id, matched.id)
+        return Triple(torrent.id, matched.id, directUrl)
+    }
+
     fun selectBestVideoFile(
         files: List<TorBoxFile>,
         preferredFileIdx: Int?,

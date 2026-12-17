@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, ExternalLink, Maximize2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ExternalLink, Loader2, Maximize2, SkipForward } from 'lucide-react';
 import { scrobbleTrakt, type TraktTokenResult } from '../api/trakt.ts';
 import type {
   AppSettings,
@@ -20,6 +20,9 @@ interface NativeVideoModalProps {
   onSaveProgress: (entry: WatchProgressEntry) => void;
   onTraktTokensRefreshed?: (tokens: TraktTokenResult) => void;
   onOpenFallbackPlayers: () => void;
+  nextEpisodeLabel?: string | null;
+  resolvingNextEpisode?: boolean;
+  onPlayNextEpisode?: () => void;
 }
 
 export function NativeVideoModal({
@@ -34,13 +37,18 @@ export function NativeVideoModal({
   onSaveProgress,
   onTraktTokensRefreshed,
   onOpenFallbackPlayers,
+  nextEpisodeLabel = null,
+  resolvingNextEpisode = false,
+  onPlayNextEpisode,
 }: NativeVideoModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastSavedRef = useRef(0);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [nearEnd, setNearEnd] = useState(false);
 
   useEffect(() => {
     setPlaybackError(null);
+    setNearEnd(false);
   }, [playback?.streamUrl]);
 
   // Met en pause automatiquement si la feuille « Choisir un lecteur » s'ouvre par-dessus
@@ -135,7 +143,14 @@ export function NativeVideoModal({
     onClose();
   }, [onClose, persistProgress, triggerTrakt]);
 
-  // Verrouillage du scroll + raccourcis clavier Desktop (Échap, Espace, Flèches, F)
+  const handleTriggerNext = useCallback(() => {
+    if (!onPlayNextEpisode || resolvingNextEpisode) return;
+    persistProgress(true);
+    triggerTrakt('stop');
+    onPlayNextEpisode();
+  }, [onPlayNextEpisode, persistProgress, resolvingNextEpisode, triggerTrakt]);
+
+  // Verrouillage du scroll + raccourcis clavier Desktop (Échap, Espace, Flèches, F, N)
   useEffect(() => {
     if (!playback) return;
     const prevOverflow = document.body.style.overflow;
@@ -156,6 +171,8 @@ export function NativeVideoModal({
         vid.currentTime = Math.max(0, vid.currentTime - 10);
       } else if ((e.key === 'f' || e.key === 'F') && vid) {
         requestNativeFullscreen();
+      } else if ((e.key === 'n' || e.key === 'N') && nextEpisodeLabel && onPlayNextEpisode) {
+        handleTriggerNext();
       }
     };
 
@@ -164,7 +181,15 @@ export function NativeVideoModal({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [handleClose, pausedByOverlay, playback, requestNativeFullscreen]);
+  }, [
+    handleClose,
+    handleTriggerNext,
+    nextEpisodeLabel,
+    onPlayNextEpisode,
+    pausedByOverlay,
+    playback,
+    requestNativeFullscreen,
+  ]);
 
   if (!playback) return null;
 
@@ -190,6 +215,25 @@ export function NativeVideoModal({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {nextEpisodeLabel && onPlayNextEpisode && (
+            <button
+              type="button"
+              disabled={resolvingNextEpisode}
+              onClick={handleTriggerNext}
+              title={`Épisode suivant (${nextEpisodeLabel}) · Raccourci N`}
+              className="fluid-press inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-[0.78rem] font-extrabold text-black hover:bg-white/90 disabled:opacity-65"
+            >
+              {resolvingNextEpisode ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <SkipForward className="h-3.5 w-3.5 fill-current" />
+              )}
+              <span className="hidden sm:inline">
+                {resolvingNextEpisode ? 'Chargement…' : `Ép. suivant · ${nextEpisodeLabel}`}
+              </span>
+              <span className="sm:hidden">{resolvingNextEpisode ? '…' : nextEpisodeLabel}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={requestNativeFullscreen}
@@ -205,7 +249,8 @@ export function NativeVideoModal({
             className="fluid-press ios26-glass-clear inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-[0.78rem] font-semibold text-white"
           >
             <ExternalLink className="h-3.5 w-3.5 text-[#64d2ff]" />
-            <span>Autre lecteur</span>
+            <span className="hidden sm:inline">Autre lecteur</span>
+            <span className="sm:hidden">Lecteur</span>
           </button>
         </div>
       </div>
@@ -236,13 +281,47 @@ export function NativeVideoModal({
             persistProgress(true);
             triggerTrakt('pause');
           }}
-          onTimeUpdate={() => persistProgress(false)}
+          onTimeUpdate={() => {
+            persistProgress(false);
+            const vid = videoRef.current;
+            if (vid && Number.isFinite(vid.duration) && vid.duration > 120) {
+              const remaining = vid.duration - vid.currentTime;
+              const isNear = remaining <= 65 || vid.currentTime / vid.duration >= 0.92;
+              if (isNear !== nearEnd) setNearEnd(isNear);
+            }
+          }}
+          onEnded={() => {
+            persistProgress(true);
+            triggerTrakt('stop');
+            if (nextEpisodeLabel) setNearEnd(true);
+          }}
           onError={() =>
             setPlaybackError(
               'Le navigateur ne décode pas ce conteneur ou cette piste audio (ex. MKV, AC3, DTS). Ouvrez le flux dans VLC / MPV / Outplayer / Infuse en un clic.',
             )
           }
         />
+
+        {/* Bouton flottant style Netflix en fin d'épisode */}
+        {nearEnd && nextEpisodeLabel && onPlayNextEpisode && !playbackError && (
+          <button
+            type="button"
+            disabled={resolvingNextEpisode}
+            onClick={handleTriggerNext}
+            className="fluid-press absolute bottom-20 right-6 z-20 inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-[0.9rem] font-extrabold text-black shadow-[0_14px_40px_rgba(0,0,0,0.85)] hover:bg-white/90 disabled:opacity-65"
+          >
+            {resolvingNextEpisode ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <SkipForward className="h-4 w-4 fill-current" />
+            )}
+            <span>
+              {resolvingNextEpisode
+                ? 'Recherche sur le même fournisseur…'
+                : `Épisode suivant · ${nextEpisodeLabel}`}
+            </span>
+          </button>
+        )}
 
         {playbackError && (
           <div className="absolute inset-x-4 bottom-10 mx-auto max-w-lg rounded-3xl ios26-glass-regular p-4">

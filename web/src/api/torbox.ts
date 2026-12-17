@@ -288,6 +288,71 @@ export function selectBestVideoFile(
   return pool.reduce((best, cur) => (cur.sizeBytes > best.sizeBytes ? cur : best), pool[0]);
 }
 
+export function findStrictEpisodeVideoFile(
+  files: TorBoxFile[],
+  season: number,
+  episode: number,
+): TorBoxFile | null {
+  const vids = files.filter((f) => {
+    const ext = f.shortName.split('.').pop()?.toLowerCase() ?? '';
+    return VIDEO_EXTS.has(ext) && !/sample/i.test(f.shortName);
+  });
+  if (vids.length <= 1) return null;
+
+  const explicitPatterns = [
+    new RegExp(`S0?${season}[ ._\\-]?E0?${episode}\\b`, 'i'),
+    new RegExp(`\\b${season}x0?${episode}\\b`, 'i'),
+    new RegExp(`\\bS0?${season}[ ._\\-]+(?:-\\s*)?0?${episode}\\b`, 'i'),
+    new RegExp(
+      `(?:Season\\s*0?${season}|${season}(?:st|nd|rd|th)\\s+Season)[^\\n/]*?(?: - |E|Ep\\.?\\s?)0?${episode}\\b`,
+      'i',
+    ),
+  ];
+  for (const p of explicitPatterns) {
+    const m = vids.find((f) => p.test(f.name));
+    if (m) return m;
+  }
+
+  const seasonFolder = new RegExp(`(?:\\bS0?${season}\\b|Season\\s*0?${season}\\b)`, 'i');
+  const epOnly = [
+    new RegExp(`\\bE0?${episode}\\b`, 'i'),
+    new RegExp(`(?: - |Episode |Ep\\.?\\s?)0?${episode}(?:v\\d)?\\b`, 'i'),
+  ];
+  const inFolder = vids.filter((f) => seasonFolder.test(f.name));
+  if (inFolder.length > 0) {
+    for (const p of epOnly) {
+      const m = inFolder.find((f) => p.test(f.shortName) || p.test(f.name));
+      if (m) return m;
+    }
+  }
+
+  // Pack mono-saison d'animé sans mention explicite de saison dans les noms de fichiers
+  const hasMultipleSeasonsInPack = vids.some((f) => /\bS0?[2-9]\b|Season\s*0?[2-9]\b/i.test(f.name));
+  if (!hasMultipleSeasonsInPack) {
+    for (const p of epOnly) {
+      const m = vids.find((f) => p.test(f.shortName) || p.test(f.name));
+      if (m) return m;
+    }
+  }
+
+  return null;
+}
+
+export async function resolveNextEpisodeInSameTorBoxPack(
+  apiKey: string,
+  torrentId: number,
+  currentFileId: number | undefined,
+  nextSeason: number,
+  nextEpisode: number,
+): Promise<{ torrentId: number; fileId: number; streamUrl: string } | null> {
+  const torrent = await getTorBoxTorrentById(apiKey, torrentId);
+  if (!torrent || torrent.files.length <= 1) return null;
+  const matched = findStrictEpisodeVideoFile(torrent.files, nextSeason, nextEpisode);
+  if (!matched || (currentFileId != null && matched.id === currentFileId)) return null;
+  const streamUrl = await requestTorBoxDownloadLink(apiKey, torrent.id, matched.id);
+  return { torrentId: torrent.id, fileId: matched.id, streamUrl };
+}
+
 export async function resolveStreamUrlForTorBoxTorrent(
   apiKey: string,
   torrentId: number,

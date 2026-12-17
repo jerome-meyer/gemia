@@ -71,6 +71,28 @@ class AppContainer(private val app: Application) {
 
     @Volatile
     var focusSearchOnOpen: Boolean = false
+
+    data class PlaybackLaunchContext(
+        val detail: com.gemio.app.domain.model.MediaDetail,
+        val source: com.gemio.app.domain.model.StreamSource,
+        val torrentId: Int?,
+        val fileId: Int?,
+        val infoHash: String?,
+        val debridProvider: com.gemio.app.domain.model.DebridProvider
+    )
+
+    data class PendingEpisodeFallback(
+        val tmdbId: Int,
+        val season: Int,
+        val episode: Int,
+        val notice: String
+    )
+
+    @Volatile
+    var activePlaybackContext: PlaybackLaunchContext? = null
+
+    @Volatile
+    var pendingEpisodeFallback: PendingEpisodeFallback? = null
 }
 
 class GemioApp : Application() {

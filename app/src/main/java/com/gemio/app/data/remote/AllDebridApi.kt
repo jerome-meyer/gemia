@@ -433,6 +433,57 @@ class AllDebridApi(private val client: OkHttpClient) {
         return videoFiles.maxByOrNull { it.sizeBytes }
     }
 
+    suspend fun resolveNextEpisodeInSamePack(
+        apiKey: String,
+        magnetId: Int,
+        currentFileId: Int?,
+        nextSeason: Int,
+        nextEpisode: Int
+    ): Triple<Int, Int, String>? {
+        val candidates = fetchMagnetFiles(apiKey, magnetId)
+        val videoFiles = candidates.filter { file ->
+            val ext = file.shortName.substringAfterLast('.', "").lowercase()
+            ext in videoExtensions && !file.shortName.contains("sample", ignoreCase = true)
+        }
+        if (videoFiles.size <= 1) return null
+
+        val explicitSeasonEpPatterns = listOf(
+            Regex("""S0?${nextSeason}[ ._\-]?E0?${nextEpisode}\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b${nextSeason}x0?${nextEpisode}\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bS0?${nextSeason}[ ._\-]+(?:-\s*)?0?${nextEpisode}\b""", RegexOption.IGNORE_CASE),
+            Regex("""(?:Season\s*0?${nextSeason}|${nextSeason}(?:st|nd|rd|th)\s+Season)[^\n/]*?(?: - |E|Ep\.?\s?)0?${nextEpisode}\b""", RegexOption.IGNORE_CASE)
+        )
+        var matched = explicitSeasonEpPatterns.firstNotNullOfOrNull { p ->
+            videoFiles.firstOrNull { p.containsMatchIn(it.name) }
+        }
+
+        if (matched == null) {
+            val seasonFolderRegex = Regex("""(?:\bS0?${nextSeason}\b|Season\s*0?${nextSeason}\b)""", RegexOption.IGNORE_CASE)
+            val epOnlyPatterns = listOf(
+                Regex("""\bE0?${nextEpisode}\b""", RegexOption.IGNORE_CASE),
+                Regex("""(?: - |Episode |Ep\.?\s?)0?${nextEpisode}(?:v\d)?\b""", RegexOption.IGNORE_CASE)
+            )
+            val inSeasonFolder = videoFiles.filter { seasonFolderRegex.containsMatchIn(it.name) }
+            if (inSeasonFolder.isNotEmpty()) {
+                matched = epOnlyPatterns.firstNotNullOfOrNull { p ->
+                    inSeasonFolder.firstOrNull { p.containsMatchIn(it.shortName) || p.containsMatchIn(it.name) }
+                }
+            } else {
+                val hasMultipleSeasons = videoFiles.any { Regex("""\bS0?[2-9]\b|Season\s*0?[2-9]\b""", RegexOption.IGNORE_CASE).containsMatchIn(it.name) }
+                if (!hasMultipleSeasons) {
+                    matched = epOnlyPatterns.firstNotNullOfOrNull { p ->
+                        videoFiles.firstOrNull { p.containsMatchIn(it.shortName) || p.containsMatchIn(it.name) }
+                    }
+                }
+            }
+        }
+
+        val chosen = matched ?: return null
+        if (currentFileId != null && chosen.id == currentFileId) return null
+        val directUrl = unlockLink(apiKey, chosen.lockedLink)
+        return Triple(magnetId, chosen.id, directUrl)
+    }
+
     private fun parseMagnetStatus(element: JsonElement): TorBoxTorrent? {
         val obj = element as? JsonObject ?: return null
         val id = obj["id"]?.jsonPrimitive?.intOrNull ?: return null

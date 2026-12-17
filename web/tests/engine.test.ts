@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { flattenAllDebridFiles, selectBestAllDebridFile } from '../src/api/alldebrid.ts';
-import { parseTorBoxTorrent, selectBestVideoFile } from '../src/api/torbox.ts';
+import {
+  computeNextEpisodeTarget,
+  pickBestSameProviderSource,
+} from '../src/api/orchestrator.ts';
+import {
+  findStrictEpisodeVideoFile,
+  parseTorBoxTorrent,
+  selectBestVideoFile,
+} from '../src/api/torbox.ts';
 import {
   parseCinemetaSeriesPayload,
   resolveCinemetaOffset,
@@ -230,4 +238,77 @@ test('parseTorBoxTorrent conserve le fichier unique avec id = 0 (épisodes d’a
   assert.equal(parsed.files[0].id, 0);
   const picked = selectBestVideoFile(parsed.files, 0, null, 1, 1);
   assert.equal(picked?.id, 0);
+});
+
+test('computeNextEpisodeTarget, findStrictEpisodeVideoFile et pickBestSameProviderSource', () => {
+  const detail = {
+    item: {
+      id: 304,
+      mediaType: 'ANIME' as const,
+      title: 'Kaiju No. 8',
+      originalTitle: '怪獣8号',
+      overview: '',
+      posterPath: null,
+      backdropPath: null,
+      releaseYear: '2024',
+      voteAverage: 8.6,
+      genreIds: [16],
+      originalLanguage: 'ja',
+    },
+    imdbId: 'tt21975436',
+    runtimeMinutes: 24,
+    genres: ['Animation'],
+    tagline: null,
+    status: 'Returning Series',
+    seasons: [
+      { seasonNumber: 1, name: 'Saison 1', episodeCount: 12, posterPath: null },
+      { seasonNumber: 2, name: 'Saison 2', episodeCount: 11, posterPath: null },
+    ],
+  };
+
+  assert.deepEqual(computeNextEpisodeTarget(detail, 1, 5), {
+    season: 1,
+    episode: 6,
+    code: 'S01E06',
+  });
+  assert.deepEqual(computeNextEpisodeTarget(detail, 1, 12), {
+    season: 2,
+    episode: 1,
+    code: 'S02E01',
+  });
+  assert.equal(computeNextEpisodeTarget(detail, 2, 11), null);
+
+  const packFiles = [
+    { id: 0, name: 'Kaiju.No.8.S01E01.1080p.mkv', shortName: 'Kaiju.No.8.S01E01.1080p.mkv', sizeBytes: 1_200_000_000 },
+    { id: 1, name: 'Kaiju.No.8.S01E02.1080p.mkv', shortName: 'Kaiju.No.8.S01E02.1080p.mkv', sizeBytes: 1_250_000_000 },
+  ];
+  assert.equal(findStrictEpisodeVideoFile(packFiles, 1, 2)?.id, 1);
+  assert.equal(findStrictEpisodeVideoFile(packFiles, 1, 9), null);
+
+  const cur = parseStream({
+    id: 'cur',
+    rawTitle: '[SubsPlease] Kaiju No. 8 - 01 (1080p) [VOSTFR]\n👤 40 💾 1.4 GB',
+    provider: 'TORRENTIO',
+    providerBadge: 'Torrentio',
+    infoHash: '1111111111111111111111111111111111111111',
+    isAnime: true,
+  });
+  const otherProvider = parseStream({
+    id: 'other',
+    rawTitle: '[SubsPlease] Kaiju No. 8 - 02 (1080p) [VOSTFR]\n👤 90 💾 1.4 GB',
+    provider: 'STREMIO_ADDON',
+    providerBadge: 'Comet',
+    infoHash: '2222222222222222222222222222222222222222',
+    isAnime: true,
+  });
+  const sameTeam = parseStream({
+    id: 'same',
+    rawTitle: '[SubsPlease] Kaiju No. 8 - 02 (1080p) [VOSTFR]\n👤 50 💾 1.4 GB',
+    provider: 'TORRENTIO',
+    providerBadge: 'Torrentio',
+    infoHash: '3333333333333333333333333333333333333333',
+    isAnime: true,
+  });
+  assert.equal(pickBestSameProviderSource([otherProvider], cur), null);
+  assert.equal(pickBestSameProviderSource([otherProvider, sameTeam], cur)?.id, 'same');
 });

@@ -6,13 +6,17 @@ import com.gemio.app.data.remote.AnimeMetadataClient
 import com.gemio.app.data.remote.CatalogCurator
 import com.gemio.app.data.remote.MoodGenreFilter
 import com.gemio.app.data.remote.TorBoxApi
-import com.gemio.app.domain.model.MediaType
+import com.gemio.app.domain.engine.SourceOrchestrator
 import com.gemio.app.domain.engine.StreamParser
 import com.gemio.app.domain.engine.StreamRanker
 import com.gemio.app.domain.model.AppSettings
 import com.gemio.app.domain.model.AudioVariant
 import com.gemio.app.domain.model.EpisodeItem
+import com.gemio.app.domain.model.MediaDetail
+import com.gemio.app.domain.model.MediaItem
+import com.gemio.app.domain.model.MediaType
 import com.gemio.app.domain.model.ProviderFilter
+import com.gemio.app.domain.model.SeasonSummary
 import com.gemio.app.domain.model.SourceProvider
 import com.gemio.app.domain.model.StreamFilterMode
 import com.gemio.app.domain.model.TorBoxFile
@@ -296,5 +300,43 @@ class StreamEngineTest {
         assertEquals("10759", CatalogCurator.mapMoodToTmdbGenres(MoodGenreFilter.ACTION, MediaType.ANIME))
         assertEquals("10765", CatalogCurator.mapMoodToTmdbGenres(MoodGenreFilter.SCIFI, MediaType.TV))
         assertNull(CatalogCurator.mapMoodToTmdbGenres(MoodGenreFilter.ANY, MediaType.MOVIE))
+    }
+
+    @Test
+    fun nextEpisodeResolverComputesTransitionsAndKeepsSameProvider() {
+        val detail = MediaDetail(
+            item = MediaItem(id = 304, mediaType = MediaType.ANIME, title = "Kaiju No. 8"),
+            seasons = listOf(
+                SeasonSummary(1, "Saison 1", 12),
+                SeasonSummary(2, "Saison 2", 11)
+            )
+        )
+        assertEquals(SourceOrchestrator.NextEpisodeTarget(1, 6), SourceOrchestrator.computeNextEpisodeTarget(detail, 1, 5))
+        assertEquals(SourceOrchestrator.NextEpisodeTarget(2, 1), SourceOrchestrator.computeNextEpisodeTarget(detail, 1, 12))
+        assertNull(SourceOrchestrator.computeNextEpisodeTarget(detail, 2, 11))
+
+        val cur = StreamParser.parseStream(
+            id = "cur",
+            rawTitle = "[SubsPlease] Kaiju No. 8 - 01 (1080p) VOSTFR",
+            provider = SourceProvider.TORRENTIO,
+            providerBadge = "Torrentio",
+            isAnime = true
+        )
+        val otherProvider = StreamParser.parseStream(
+            id = "other",
+            rawTitle = "[SubsPlease] Kaiju No. 8 - 02 (1080p) VOSTFR",
+            provider = SourceProvider.STREMIO_ADDON,
+            providerBadge = "Comet",
+            isAnime = true
+        )
+        val sameProvider = StreamParser.parseStream(
+            id = "same",
+            rawTitle = "[SubsPlease] Kaiju No. 8 - 02 (1080p) VOSTFR",
+            provider = SourceProvider.TORRENTIO,
+            providerBadge = "Torrentio",
+            isAnime = true
+        )
+        assertNull(SourceOrchestrator.pickBestSameProviderSource(listOf(otherProvider), cur))
+        assertEquals("same", SourceOrchestrator.pickBestSameProviderSource(listOf(otherProvider, sameProvider), cur)?.id)
     }
 }

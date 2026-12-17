@@ -370,6 +370,69 @@ export async function getAllDebridMagnetStatus(
   };
 }
 
+export function findStrictAllDebridEpisodeFile(
+  files: AllDebridFileEntry[],
+  season: number,
+  episode: number,
+): AllDebridFileEntry | null {
+  const vids = files.filter((f) => {
+    const ext = f.shortName.split('.').pop()?.toLowerCase() ?? '';
+    return VIDEO_EXTS.has(ext) && !/sample/i.test(f.shortName);
+  });
+  if (vids.length <= 1) return null;
+
+  const explicitPatterns = [
+    new RegExp(`S0?${season}[ ._\\-]?E0?${episode}\\b`, 'i'),
+    new RegExp(`\\b${season}x0?${episode}\\b`, 'i'),
+    new RegExp(`\\bS0?${season}[ ._\\-]+(?:-\\s*)?0?${episode}\\b`, 'i'),
+    new RegExp(
+      `(?:Season\\s*0?${season}|${season}(?:st|nd|rd|th)\\s+Season)[^\\n/]*?(?: - |E|Ep\\.?\\s?)0?${episode}\\b`,
+      'i',
+    ),
+  ];
+  for (const p of explicitPatterns) {
+    const m = vids.find((f) => p.test(f.path));
+    if (m) return m;
+  }
+
+  const seasonFolder = new RegExp(`(?:\\bS0?${season}\\b|Season\\s*0?${season}\\b)`, 'i');
+  const epOnly = [
+    new RegExp(`\\bE0?${episode}\\b`, 'i'),
+    new RegExp(`(?: - |Episode |Ep\\.?\\s?)0?${episode}(?:v\\d)?\\b`, 'i'),
+  ];
+  const inFolder = vids.filter((f) => seasonFolder.test(f.path));
+  if (inFolder.length > 0) {
+    for (const p of epOnly) {
+      const m = inFolder.find((f) => p.test(f.shortName) || p.test(f.path));
+      if (m) return m;
+    }
+  }
+
+  const hasMultipleSeasonsInPack = vids.some((f) => /\bS0?[2-9]\b|Season\s*0?[2-9]\b/i.test(f.path));
+  if (!hasMultipleSeasonsInPack) {
+    for (const p of epOnly) {
+      const m = vids.find((f) => p.test(f.shortName) || p.test(f.path));
+      if (m) return m;
+    }
+  }
+
+  return null;
+}
+
+export async function resolveNextEpisodeInSameAllDebridPack(
+  apiKey: string,
+  magnetId: number,
+  nextSeason: number,
+  nextEpisode: number,
+): Promise<{ magnetId: number; streamUrl: string } | null> {
+  const files = await getAllDebridMagnetFiles(apiKey, magnetId);
+  if (files.length <= 1) return null;
+  const matched = findStrictAllDebridEpisodeFile(files, nextSeason, nextEpisode);
+  if (!matched) return null;
+  const streamUrl = await unlockAllDebridLink(apiKey, matched.link);
+  return { magnetId, streamUrl };
+}
+
 export async function resolveStreamUrlForAllDebridMagnet(
   apiKey: string,
   magnetId: number,

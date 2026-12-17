@@ -3,8 +3,11 @@ import {
   ArrowLeft,
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Film,
+  Info,
   Loader2,
   Play,
   RefreshCw,
@@ -16,7 +19,6 @@ import {
   type SourceSearchResult,
 } from '../api/orchestrator.ts';
 import { getMediaDetail, getSeasonEpisodes } from '../api/tmdb.ts';
-import { HorizontalShelf } from '../components/HorizontalShelf.tsx';
 import { StreamSourceCard } from '../components/MediaCards.tsx';
 import { DEMO_DETAIL, DEMO_PLAYBACK, DEMO_SOURCES } from '../data/demoData.ts';
 import { launchIosExternalPlayer } from '../engine/iosPlayers.ts';
@@ -62,6 +64,8 @@ interface DetailScreenProps {
     season: number | null,
     episode: number | null,
   ) => void;
+  externalNotice?: string | null;
+  onClearExternalNotice?: () => void;
   demoMode: boolean;
 }
 
@@ -77,6 +81,8 @@ export function DetailScreen({
   onBack,
   onStartNativePlayback,
   onOpenFallbackSheet,
+  externalNotice = null,
+  onClearExternalNotice,
   demoMode,
 }: DetailScreenProps) {
   const activeDebrid = resolveActiveDebridProvider(settings);
@@ -111,10 +117,19 @@ export function DetailScreen({
   const [lastResolved, setLastResolved] = useState<ResolvedPlayback | null>(
     demoMode ? DEMO_PLAYBACK : null,
   );
+  const [seasonMenuOpen, setSeasonMenuOpen] = useState(false);
+  const [showAllMobileEpisodes, setShowAllMobileEpisodes] = useState(false);
 
   // Garde de version pour éviter les race conditions lors d'un changement rapide d'épisode
   const fetchSeqRef = useRef(0);
   const initialSelectionAppliedRef = useRef(false);
+  const sourcesSectionRef = useRef<HTMLElement | null>(null);
+
+  // Synchronise la sélection si le lecteur demande de basculer sur l'épisode suivant
+  useEffect(() => {
+    if (initialSeason != null) setSelectedSeason(initialSeason);
+    if (initialEpisode != null) setSelectedEpisode(initialEpisode);
+  }, [initialSeason, initialEpisode]);
 
   // Chargement fiche TMDB
   useEffect(() => {
@@ -482,107 +497,21 @@ export function DetailScreen({
             </p>
           )}
 
-          {/* Sélecteur Saisons / Épisodes avec vignettes TMDB */}
-          {detail && detail.item.mediaType !== 'MOVIE' && detail.seasons.length > 0 && (
-            <div className="mt-7 space-y-3.5">
-              <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
-                {detail.seasons.map((s) => (
-                  <button
-                    key={s.seasonNumber}
-                    type="button"
-                    onClick={() => {
-                      setSelectedSeason(s.seasonNumber);
-                      setSelectedEpisode(1);
-                    }}
-                    className={`fluid-press shrink-0 rounded-full px-4 py-1.5 text-[0.82rem] font-semibold transition-colors ${
-                      selectedSeason === s.seasonNumber
-                        ? 'bg-white text-black'
-                        : 'bg-white/10 text-white/75 hover:bg-white/16'
-                    }`}
-                  >
-                    Saison {s.seasonNumber}
-                  </button>
-                ))}
+          {/* Notification contextuelle (ex. retour depuis Épisode suivant si même fournisseur indisponible) */}
+          {externalNotice && (
+            <div className="mt-5 flex items-start justify-between gap-3 rounded-2xl bg-[#E50914]/15 border border-[#E50914]/35 px-4 py-3 text-[0.84rem] text-white/90">
+              <div className="flex items-start gap-2.5">
+                <Info className="h-4.5 w-4.5 shrink-0 text-[#ff4d57] mt-0.5" />
+                <span>{externalNotice}</span>
               </div>
-
-              {episodes.length > 0 && (
-                <HorizontalShelf contentClassName="px-0">
-                  {episodes.map((ep) => {
-                    const still = tmdbStill(ep.stillPath);
-                    const epProg = episodeProgressMap.get(`${ep.seasonNumber}:${ep.episodeNumber}`);
-                    const epRatio =
-                      epProg && epProg.durationSec > 0
-                        ? Math.max(0.03, Math.min(1, epProg.positionSec / epProg.durationSec))
-                        : 0;
-                    const active = selectedEpisode === ep.episodeNumber;
-
-                    return (
-                      <button
-                        key={ep.episodeNumber}
-                        type="button"
-                        onClick={() => setSelectedEpisode(ep.episodeNumber)}
-                        className={`fluid-press group w-[228px] sm:w-[248px] shrink-0 overflow-hidden rounded-[12px] border text-left transition-colors ${
-                          active
-                            ? 'border-[#E50914] bg-[#E50914]/12'
-                            : 'border-white/10 bg-[#18181e] hover:border-white/25'
-                        }`}
-                      >
-                        <div className="relative aspect-video w-full overflow-hidden bg-[#2c2c2e]">
-                          {still ? (
-                            <img
-                              src={still}
-                              alt={ep.name}
-                              loading="lazy"
-                              className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                            />
-                          ) : (
-                            <div className="flex h-full w-full items-center justify-center">
-                              <Film className="h-6 w-6 text-white/30" />
-                            </div>
-                          )}
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-
-                          <span
-                            className={`absolute left-2 top-2 rounded-md px-2 py-0.5 text-[0.68rem] font-bold backdrop-blur-md ${
-                              active ? 'bg-[#E50914] text-white' : 'bg-black/75 text-white/90'
-                            }`}
-                          >
-                            {ep.absoluteEpisodeNumber != null &&
-                            ep.absoluteEpisodeNumber !== ep.episodeNumber
-                              ? formatEpisodeCode(ep)
-                              : `E${String(ep.episodeNumber).padStart(2, '0')}`}
-                          </span>
-
-                          {ep.runtimeMinutes && (
-                            <span className="absolute right-2 top-2 rounded-full bg-black/70 px-2 py-0.5 text-[0.66rem] font-medium text-white/85 backdrop-blur-md">
-                              {ep.runtimeMinutes} min
-                            </span>
-                          )}
-
-                          {epRatio > 0 && (
-                            <div className="absolute inset-x-2.5 bottom-2 h-1 overflow-hidden rounded-full bg-white/25">
-                              <div
-                                className="h-full rounded-full bg-white"
-                                style={{ width: `${Math.round(epRatio * 100)}%` }}
-                              />
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="p-2.5">
-                          <div className="truncate text-[0.83rem] font-semibold text-white">
-                            {ep.name}
-                          </div>
-                          {ep.overview && (
-                            <p className="mt-0.5 line-clamp-2 text-[0.72rem] leading-snug text-white/55">
-                              {ep.overview}
-                            </p>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </HorizontalShelf>
+              {onClearExternalNotice && (
+                <button
+                  type="button"
+                  onClick={onClearExternalNotice}
+                  className="shrink-0 text-[0.76rem] font-semibold text-white/65 hover:text-white"
+                >
+                  OK
+                </button>
               )}
             </div>
           )}
@@ -623,8 +552,261 @@ export function DetailScreen({
             </div>
           )}
 
-          {/* Section Sources */}
-          <section className="mt-8">
+          {/* Layout moderne façon Netflix : sur Desktop 2 colonnes (Épisodes vertical à gauche, Sources à droite) */}
+          <div
+            className={
+              detail && detail.item.mediaType !== 'MOVIE' && detail.seasons.length > 0
+                ? 'mt-8 grid gap-8 lg:grid-cols-[1.08fr_1fr] lg:items-start'
+                : 'mt-8'
+            }
+          >
+            {/* Sélecteur Saisons (menu déroulant) + Liste verticale d'épisodes façon Netflix */}
+            {detail && detail.item.mediaType !== 'MOVIE' && detail.seasons.length > 0 && (
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="type-section text-white">Épisodes</h2>
+                    <p className="mt-0.5 text-[0.76rem] text-white/55">
+                      {episodes.length > 0
+                        ? `${episodes.length} épisode${episodes.length > 1 ? 's' : ''} · Sélectionné : ${epTag}`
+                        : `Saison ${selectedSeason}`}
+                    </p>
+                  </div>
+
+                  {/* Sélecteur déroulant de Saison façon Netflix */}
+                  {detail.seasons.length > 1 ? (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setSeasonMenuOpen((v) => !v)}
+                        aria-haspopup="listbox"
+                        aria-expanded={seasonMenuOpen}
+                        className="fluid-press inline-flex items-center gap-2 rounded-xl bg-[#1b1b24] border border-white/16 px-4 py-2 text-[0.84rem] font-bold text-white hover:border-white/30"
+                      >
+                        <span>
+                          Saison {selectedSeason}
+                          {(() => {
+                            const cur = detail.seasons.find(
+                              (s) => s.seasonNumber === selectedSeason,
+                            );
+                            return cur ? ` (${cur.episodeCount} ép.)` : '';
+                          })()}
+                        </span>
+                        <ChevronDown
+                          className={`h-4 w-4 text-white/70 transition-transform ${
+                            seasonMenuOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {seasonMenuOpen && (
+                        <>
+                          <div
+                            className="fixed inset-0 z-20"
+                            onClick={() => setSeasonMenuOpen(false)}
+                          />
+                          <div
+                            role="listbox"
+                            className="absolute right-0 top-full z-30 mt-2 max-h-72 w-56 overflow-y-auto rounded-2xl bg-[#181820] border border-white/16 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.85)]"
+                          >
+                            {detail.seasons.map((s) => {
+                              const activeSeason = s.seasonNumber === selectedSeason;
+                              return (
+                                <button
+                                  key={s.seasonNumber}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={activeSeason}
+                                  onClick={() => {
+                                    setSelectedSeason(s.seasonNumber);
+                                    setSelectedEpisode(1);
+                                    setShowAllMobileEpisodes(false);
+                                    setSeasonMenuOpen(false);
+                                  }}
+                                  className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[0.84rem] transition-colors ${
+                                    activeSeason
+                                      ? 'bg-[#E50914] font-bold text-white'
+                                      : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                  }`}
+                                >
+                                  <span>Saison {s.seasonNumber}</span>
+                                  <span
+                                    className={`text-[0.72rem] ${
+                                      activeSeason ? 'text-white/90' : 'text-white/45'
+                                    }`}
+                                  >
+                                    {s.episodeCount} ép.
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="rounded-xl bg-white/[0.08] border border-white/12 px-3.5 py-1.5 text-[0.8rem] font-semibold text-white/85">
+                      Saison {detail.seasons[0].seasonNumber}
+                    </span>
+                  )}
+                </div>
+
+                {/* Liste verticale d'épisodes avec vignette 16:9, progression, durée et synopsis */}
+                {episodes.length > 0 && (
+                  <div className="space-y-2 lg:max-h-[680px] lg:overflow-y-auto lg:pr-1.5">
+                    {(() => {
+                      const limitMobile = 6;
+                      const isLongList = episodes.length > limitMobile;
+                      return episodes.map((ep, idx) => {
+                        const still = tmdbStill(ep.stillPath);
+                        const epProg = episodeProgressMap.get(
+                          `${ep.seasonNumber}:${ep.episodeNumber}`,
+                        );
+                        const epRatio =
+                          epProg && epProg.durationSec > 0
+                            ? Math.max(0.03, Math.min(1, epProg.positionSec / epProg.durationSec))
+                            : 0;
+                        const isWatched = epRatio >= 0.9;
+                        const active = selectedEpisode === ep.episodeNumber;
+                        const hiddenOnMobile =
+                          isLongList && !showAllMobileEpisodes && !active && idx >= limitMobile;
+
+                        return (
+                          <button
+                            key={ep.episodeNumber}
+                            type="button"
+                            onClick={() => {
+                              setSelectedEpisode(ep.episodeNumber);
+                              onClearExternalNotice?.();
+                            }}
+                            className={`fluid-press group relative w-full items-center gap-3.5 rounded-2xl border p-2.5 sm:p-3 text-left transition-all ${
+                              hiddenOnMobile ? 'hidden lg:flex' : 'flex'
+                            } ${
+                              active
+                                ? 'border-[#E50914]/75 bg-[#1b151a] shadow-[0_10px_28px_rgba(229,9,20,0.14)]'
+                                : 'border-white/[0.07] bg-[#14141a] hover:border-white/20 hover:bg-[#1a1a22]'
+                            }`}
+                          >
+                            {/* Barre d'accent rouge Netflix sur l'épisode actif */}
+                            {active && (
+                              <span className="absolute left-0 top-3 bottom-3 w-1 rounded-r-full bg-[#E50914]" />
+                            )}
+
+                            {/* Numéro d'épisode discret sur écran >= sm */}
+                            <span
+                              className={`hidden sm:flex w-7 shrink-0 items-center justify-center text-[1rem] font-extrabold tabular-nums ${
+                                active ? 'text-[#ff4d57]' : 'text-white/40 group-hover:text-white/75'
+                              }`}
+                            >
+                              {ep.episodeNumber}
+                            </span>
+
+                            {/* Vignette 16:9 */}
+                            <div className="relative aspect-video w-[124px] sm:w-[146px] shrink-0 overflow-hidden rounded-xl bg-[#24242c] ring-1 ring-white/10">
+                              {still ? (
+                                <img
+                                  src={still}
+                                  alt={ep.name}
+                                  loading="lazy"
+                                  className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
+                                />
+                              ) : (
+                                <div className="flex h-full w-full items-center justify-center">
+                                  <Film className="h-5 w-5 text-white/30" />
+                                </div>
+                              )}
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
+
+                              <div
+                                className={`absolute inset-0 flex items-center justify-center transition-opacity ${
+                                  active
+                                    ? 'opacity-100'
+                                    : 'opacity-0 group-hover:opacity-100'
+                                }`}
+                              >
+                                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-white ring-1 ring-white/35 backdrop-blur-sm">
+                                  <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
+                                </span>
+                              </div>
+
+                              {ep.absoluteEpisodeNumber != null &&
+                                ep.absoluteEpisodeNumber !== ep.episodeNumber && (
+                                  <span className="absolute left-1.5 top-1.5 rounded bg-black/80 px-1.5 py-0.5 text-[0.62rem] font-bold text-white/90">
+                                    Ép. {ep.absoluteEpisodeNumber}
+                                  </span>
+                                )}
+
+                              {isWatched && (
+                                <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#2ecc71] text-black shadow">
+                                  <Check className="h-3 w-3 stroke-[3]" />
+                                </span>
+                              )}
+
+                              {epRatio > 0 && !isWatched && (
+                                <div className="absolute inset-x-1.5 bottom-1.5 h-1 overflow-hidden rounded-full bg-white/25">
+                                  <div
+                                    className="h-full rounded-full bg-[#E50914]"
+                                    style={{ width: `${Math.round(epRatio * 100)}%` }}
+                                  />
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Titre, durée et résumé */}
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 truncate text-[0.88rem] font-bold text-white">
+                                  <span className="sm:hidden text-white/55 mr-1.5">
+                                    {ep.absoluteEpisodeNumber != null &&
+                                    ep.absoluteEpisodeNumber !== ep.episodeNumber
+                                      ? formatEpisodeCode(ep)
+                                      : `${ep.episodeNumber}.`}
+                                  </span>
+                                  {ep.name}
+                                </div>
+                                {ep.runtimeMinutes && (
+                                  <span className="shrink-0 text-[0.72rem] font-medium text-white/50">
+                                    {ep.runtimeMinutes} min
+                                  </span>
+                                )}
+                              </div>
+                              {ep.overview && (
+                                <p className="line-clamp-2 text-[0.76rem] leading-snug text-white/58">
+                                  {ep.overview}
+                                </p>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      });
+                    })()}
+
+                    {episodes.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllMobileEpisodes((v) => !v)}
+                        className="fluid-press lg:hidden flex w-full items-center justify-center gap-1.5 rounded-xl bg-white/[0.06] border border-white/10 py-2.5 text-[0.8rem] font-semibold text-white/85 hover:bg-white/12"
+                      >
+                        {showAllMobileEpisodes ? (
+                          <>
+                            <ChevronUp className="h-4 w-4" />
+                            <span>Réduire la liste</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="h-4 w-4" />
+                            <span>Afficher les {episodes.length} épisodes</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Section Sources */}
+            <section ref={sourcesSectionRef} className="min-w-0">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h2 className="type-section text-white">
@@ -706,6 +888,7 @@ export function DetailScreen({
               )}
             </div>
           </section>
+          </div>
         </div>
       </div>
     </div>

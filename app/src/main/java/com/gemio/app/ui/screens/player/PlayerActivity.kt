@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -84,8 +85,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.gemio.app.AppContainer
 import com.gemio.app.GemioApp
 import com.gemio.app.core.database.WatchProgressEntity
+import com.gemio.app.domain.engine.SourceOrchestrator
 import com.gemio.app.domain.model.MediaType
 import com.gemio.app.ui.theme.ContentSurfaceCard
 import com.gemio.app.ui.theme.FluidGlassSheet
@@ -168,23 +171,37 @@ class PlayerActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
 
-        val streamUrl = intent.getStringExtra(EXTRA_URL).orEmpty()
+        val initialStreamUrl = intent.getStringExtra(EXTRA_URL).orEmpty()
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "Lecture Gemio"
-        val subtitle = intent.getStringExtra(EXTRA_SUBTITLE)
+        val initialSubtitle = intent.getStringExtra(EXTRA_SUBTITLE)
         val tmdbId = intent.getIntExtra(EXTRA_TMDB_ID, 0)
         val imdbId = intent.getStringExtra(EXTRA_IMDB_ID)
         val mediaType = MediaType.fromKey(intent.getStringExtra(EXTRA_MEDIA_TYPE) ?: MediaType.MOVIE.name)
         val posterPath = intent.getStringExtra(EXTRA_POSTER)
         val backdropPath = intent.getStringExtra(EXTRA_BACKDROP)
-        val season = if (intent.hasExtra(EXTRA_SEASON)) intent.getIntExtra(EXTRA_SEASON, 1) else null
-        val episode = if (intent.hasExtra(EXTRA_EPISODE)) intent.getIntExtra(EXTRA_EPISODE, 1) else null
-        val traktSeason = if (intent.hasExtra(EXTRA_TRAKT_SEASON)) intent.getIntExtra(EXTRA_TRAKT_SEASON, season ?: 1) else season
-        val traktEpisode = if (intent.hasExtra(EXTRA_TRAKT_EPISODE)) intent.getIntExtra(EXTRA_TRAKT_EPISODE, episode ?: 1) else episode
+        val initialSeason = if (intent.hasExtra(EXTRA_SEASON)) intent.getIntExtra(EXTRA_SEASON, 1) else null
+        val initialEpisode = if (intent.hasExtra(EXTRA_EPISODE)) intent.getIntExtra(EXTRA_EPISODE, 1) else null
+        val initialTraktSeason = if (intent.hasExtra(EXTRA_TRAKT_SEASON)) intent.getIntExtra(EXTRA_TRAKT_SEASON, initialSeason ?: 1) else initialSeason
+        val initialTraktEpisode = if (intent.hasExtra(EXTRA_TRAKT_EPISODE)) intent.getIntExtra(EXTRA_TRAKT_EPISODE, initialEpisode ?: 1) else initialEpisode
         val startPositionMs = intent.getLongExtra(EXTRA_START_POS, 0L)
-        val infoHash = intent.getStringExtra(EXTRA_HASH)
-        val fileId = if (intent.hasExtra(EXTRA_FILE_ID)) intent.getIntExtra(EXTRA_FILE_ID, -1) else null
+        val initialInfoHash = intent.getStringExtra(EXTRA_HASH)
+        val initialFileId = if (intent.hasExtra(EXTRA_FILE_ID)) intent.getIntExtra(EXTRA_FILE_ID, -1) else null
 
         val container = (application as GemioApp).container
+        val launchCtx = container.activePlaybackContext?.takeIf { it.detail.item.id == tmdbId }
+
+        val activeStreamUrlState = mutableStateOf(initialStreamUrl)
+        val activeSubtitleState = mutableStateOf(initialSubtitle)
+        val activeSeasonState = mutableStateOf(initialSeason)
+        val activeEpisodeState = mutableStateOf(initialEpisode)
+        val activeTraktSeasonState = mutableStateOf(initialTraktSeason)
+        val activeTraktEpisodeState = mutableStateOf(initialTraktEpisode)
+        val activeInfoHashState = mutableStateOf(initialInfoHash ?: launchCtx?.infoHash)
+        val activeFileIdState = mutableStateOf(initialFileId ?: launchCtx?.fileId)
+        val activeTorrentIdState = mutableStateOf(launchCtx?.torrentId)
+        val activeSourceState = mutableStateOf(launchCtx?.source)
+        val activeDebridProviderState = mutableStateOf(launchCtx?.debridProvider)
+        val resolvingNextState = mutableStateOf(false)
 
         // Media3 + Jellyfin FFmpeg decoders (EXTENSION_RENDERER_MODE_PREFER pour AC3/EAC3/DTS/TrueHD/FLAC)
         val renderersFactory = DefaultRenderersFactory(this)
@@ -215,7 +232,7 @@ class PlayerActivity : ComponentActivity() {
                         }
                     })
                 }
-                setMediaItem(MediaItem.fromUri(streamUrl))
+                setMediaItem(MediaItem.fromUri(initialStreamUrl))
                 prepare()
                 if (startPositionMs > 5_000L) {
                     seekTo(startPositionMs)
@@ -228,10 +245,17 @@ class PlayerActivity : ComponentActivity() {
             if (tmdbId <= 0) return
             val pos = player.currentPosition.coerceAtLeast(0L)
             val dur = player.duration.coerceAtLeast(0L)
+            val curSeason = activeSeasonState.value
+            val curEpisode = activeEpisodeState.value
+            val curTraktSeason = activeTraktSeasonState.value
+            val curTraktEpisode = activeTraktEpisodeState.value
+            val curSubtitle = activeSubtitleState.value
+            val curInfoHash = activeInfoHashState.value
+            val curFileId = activeFileIdState.value
             val key = if (mediaType == MediaType.MOVIE) {
                 "movie:$tmdbId"
             } else {
-                "tv:$tmdbId:${season ?: 1}:${episode ?: 1}"
+                "tv:$tmdbId:${curSeason ?: 1}:${curEpisode ?: 1}"
             }
             lifecycleScope.launch(Dispatchers.IO) {
                 container.database.watchProgressDao().upsert(
@@ -241,15 +265,15 @@ class PlayerActivity : ComponentActivity() {
                         imdbId = imdbId,
                         mediaType = mediaType.name,
                         title = title,
-                        subtitle = subtitle,
+                        subtitle = curSubtitle,
                         posterPath = posterPath,
                         backdropPath = backdropPath,
-                        season = season,
-                        episode = episode,
+                        season = curSeason,
+                        episode = curEpisode,
                         positionMs = pos,
                         durationMs = dur,
-                        lastInfoHash = infoHash,
-                        lastFileId = fileId,
+                        lastInfoHash = curInfoHash,
+                        lastFileId = curFileId,
                         updatedAt = System.currentTimeMillis()
                     )
                 )
@@ -287,8 +311,8 @@ class PlayerActivity : ComponentActivity() {
                             action = scrobbleAction,
                             mediaType = mediaType,
                             tmdbId = tmdbId,
-                            season = traktSeason,
-                            episode = traktEpisode,
+                            season = curTraktSeason,
+                            episode = curTraktEpisode,
                             progressPercent = pct
                         )
                         if (status == 401 && !isExpiredSoon) {
@@ -299,8 +323,8 @@ class PlayerActivity : ComponentActivity() {
                                     action = scrobbleAction,
                                     mediaType = mediaType,
                                     tmdbId = tmdbId,
-                                    season = traktSeason,
-                                    episode = traktEpisode,
+                                    season = curTraktSeason,
+                                    episode = curTraktEpisode,
                                     progressPercent = pct
                                 )
                             }
@@ -310,13 +334,94 @@ class PlayerActivity : ComponentActivity() {
             }
         }
 
+        fun playNextEpisodeWithSameProvider() {
+            val curDetail = launchCtx?.detail ?: return
+            val curSource = activeSourceState.value ?: return
+            val curDebrid = activeDebridProviderState.value ?: return
+            val nextTarget = SourceOrchestrator.computeNextEpisodeTarget(
+                detail = curDetail,
+                currentSeason = activeSeasonState.value,
+                currentEpisode = activeEpisodeState.value
+            ) ?: return
+            if (resolvingNextState.value) return
+
+            saveProgress("stop")
+            resolvingNextState.value = true
+
+            lifecycleScope.launch {
+                val settings = container.settingsRepository.getCurrentSettings()
+                val nextEpMeta = runCatching {
+                    if (settings.tmdbApiKey.isNotBlank()) {
+                        container.tmdbApi.getSeasonEpisodes(settings.tmdbApiKey, tmdbId, nextTarget.season)
+                            .firstOrNull { it.episodeNumber == nextTarget.episode }
+                    } else null
+                }.getOrNull()
+
+                val resolvedNext = container.sourceOrchestrator.resolveNextEpisodeSameProvider(
+                    detail = curDetail,
+                    currentSource = curSource,
+                    currentTorrentId = activeTorrentIdState.value,
+                    currentFileId = activeFileIdState.value,
+                    currentInfoHash = activeInfoHashState.value,
+                    currentDebridProvider = curDebrid,
+                    nextSeason = nextTarget.season,
+                    nextEpisode = nextTarget.episode,
+                    nextEpisodeTitle = nextEpMeta?.name,
+                    settings = settings
+                )
+
+                resolvingNextState.value = false
+
+                if (resolvedNext != null) {
+                    activeStreamUrlState.value = resolvedNext.streamUrl
+                    activeSubtitleState.value = resolvedNext.subtitle
+                    activeSeasonState.value = nextTarget.season
+                    activeEpisodeState.value = nextTarget.episode
+                    activeTraktSeasonState.value = nextEpMeta?.tmdbSeasonNumber ?: nextTarget.season
+                    activeTraktEpisodeState.value = nextEpMeta?.tmdbEpisodeNumber ?: nextTarget.episode
+                    activeInfoHashState.value = resolvedNext.infoHash
+                    activeFileIdState.value = resolvedNext.fileId
+                    activeTorrentIdState.value = resolvedNext.torrentId
+                    activeSourceState.value = resolvedNext.source
+                    activeDebridProviderState.value = resolvedNext.debridProvider
+
+                    player.setMediaItem(MediaItem.fromUri(resolvedNext.streamUrl))
+                    player.prepare()
+                    player.seekTo(0L)
+                    player.playWhenReady = true
+                } else {
+                    container.pendingEpisodeFallback = AppContainer.PendingEpisodeFallback(
+                        tmdbId = tmdbId,
+                        season = nextTarget.season,
+                        episode = nextTarget.episode,
+                        notice = "Aucune source trouvée chez ${curSource.providerBadge} pour ${nextTarget.code} — choisissez votre source ci-dessous."
+                    )
+                    finish()
+                }
+            }
+        }
+
         setContent {
             GemioTheme {
+                val curStreamUrl by activeStreamUrlState
+                val curSubtitle by activeSubtitleState
+                val curSeason by activeSeasonState
+                val curEpisode by activeEpisodeState
+                val isResolvingNext by resolvingNextState
+                val nextTarget = remember(launchCtx?.detail, curSeason, curEpisode) {
+                    SourceOrchestrator.computeNextEpisodeTarget(launchCtx?.detail, curSeason, curEpisode)
+                }
+
                 GemioPlayerScreen(
                     player = player,
-                    streamUrl = streamUrl,
+                    streamUrl = curStreamUrl,
                     title = title,
-                    subtitle = subtitle,
+                    subtitle = curSubtitle,
+                    nextEpisodeLabel = nextTarget?.code,
+                    resolvingNextEpisode = isResolvingNext,
+                    onPlayNextEpisode = if (nextTarget != null && launchCtx != null) {
+                        { playNextEpisodeWithSameProvider() }
+                    } else null,
                     onRegisterShowControls = { showControlsTrigger = it },
                     onPersistProgress = { action -> saveProgress(action) },
                     onBack = {
@@ -396,6 +501,9 @@ private fun GemioPlayerScreen(
     streamUrl: String,
     title: String,
     subtitle: String?,
+    nextEpisodeLabel: String?,
+    resolvingNextEpisode: Boolean,
+    onPlayNextEpisode: (() -> Unit)?,
     onRegisterShowControls: (() -> Unit) -> Unit,
     onPersistProgress: (String?) -> Unit,
     onBack: () -> Unit
@@ -411,6 +519,12 @@ private fun GemioPlayerScreen(
     var showTracksDialog by remember { mutableStateOf(false) }
     var currentTracks by remember { mutableStateOf<Tracks>(Tracks.EMPTY) }
     var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var playbackEnded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(streamUrl) {
+        errorMessage = null
+        playbackEnded = false
+    }
 
     fun touchControls() {
         controlsVisible = true
@@ -434,6 +548,7 @@ private fun GemioPlayerScreen(
                     durationMs = player.duration.coerceAtLeast(0L)
                     errorMessage = null
                 } else if (playbackState == Player.STATE_ENDED) {
+                    playbackEnded = true
                     onPersistProgress("stop")
                 }
             }
@@ -550,6 +665,36 @@ private fun GemioPlayerScreen(
             }
         }
 
+        // Bouton flottant style Netflix en fin d'épisode (visible même quand le HUD est masqué)
+        val isNearEnd = playbackEnded || (durationMs > 120_000L && (durationMs - positionMs <= 65_000L || positionMs.toFloat() / durationMs.toFloat() >= 0.92f))
+        if (isNearEnd && nextEpisodeLabel != null && onPlayNextEpisode != null && errorMessage == null && !controlsVisible) {
+            LiquidGlassButton(
+                onClick = { if (!resolvingNextEpisode) onPlayNextEpisode() },
+                primary = true,
+                accentColor = Color.White,
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 28.dp, bottom = 28.dp)
+            ) {
+                if (resolvingNextEpisode) {
+                    CircularProgressIndicator(
+                        color = Color.Black,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(Icons.Rounded.SkipNext, contentDescription = null, tint = Color.Black, modifier = Modifier.size(20.dp))
+                }
+                Text(
+                    text = if (resolvingNextEpisode) "Recherche même fournisseur…" else "Épisode suivant · $nextEpisodeLabel",
+                    color = Color.Black,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+
         // HUD Liquid Glass
         AnimatedVisibility(
             visible = controlsVisible && errorMessage == null,
@@ -598,6 +743,35 @@ private fun GemioPlayerScreen(
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (nextEpisodeLabel != null && onPlayNextEpisode != null) {
+                        LiquidGlassButton(
+                            onClick = {
+                                if (!resolvingNextEpisode) {
+                                    touchControls()
+                                    onPlayNextEpisode()
+                                }
+                            },
+                            primary = true,
+                            accentColor = Color.White,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            if (resolvingNextEpisode) {
+                                CircularProgressIndicator(
+                                    color = Color.Black,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(Icons.Rounded.SkipNext, contentDescription = "Épisode suivant", tint = Color.Black, modifier = Modifier.size(18.dp))
+                            }
+                            Text(
+                                text = if (resolvingNextEpisode) "Chargement…" else "Ép. suivant · $nextEpisodeLabel",
+                                color = Color.Black,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold
                             )
                         }
                     }

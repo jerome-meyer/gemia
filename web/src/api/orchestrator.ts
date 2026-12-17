@@ -12,6 +12,7 @@ import type {
 } from '../types/models.ts';
 import {
   getMyAllDebridMagnets,
+  resolveNextEpisodeInSameAllDebridPack,
   resolveStreamUrlForAllDebridMagnet,
   uploadAllDebridMagnet,
 } from './alldebrid.ts';
@@ -20,6 +21,7 @@ import {
   checkTorBoxCached,
   createTorBoxMagnet,
   getMyTorBoxTorrents,
+  resolveNextEpisodeInSameTorBoxPack,
   resolveStreamUrlForTorBoxTorrent,
 } from './torbox.ts';
 
@@ -255,4 +257,182 @@ export async function resolvePlaybackSource(params: {
   throw lastError instanceof Error
     ? lastError
     : new Error('Impossible de résoudre le flux via TorBox / AllDebrid.');
+}
+
+export interface NextEpisodeTarget {
+  season: number;
+  episode: number;
+  code: string;
+}
+
+export function computeNextEpisodeTarget(
+  detail: MediaDetail | null,
+  currentSeason: number | null,
+  currentEpisode: number | null,
+): NextEpisodeTarget | null {
+  if (!detail || detail.item.mediaType === 'MOVIE' || currentSeason == null || currentEpisode == null) {
+    return null;
+  }
+  const seasons = detail.seasons.filter((s) => s.seasonNumber > 0 && s.episodeCount > 0);
+  if (seasons.length === 0) return null;
+
+  const curSeasonObj = seasons.find((s) => s.seasonNumber === currentSeason);
+  if (curSeasonObj && currentEpisode < curSeasonObj.episodeCount) {
+    const ep = currentEpisode + 1;
+    return {
+      season: currentSeason,
+      episode: ep,
+      code: `S${String(currentSeason).padStart(2, '0')}E${String(ep).padStart(2, '0')}`,
+    };
+  }
+
+  const nextSeasonObj = seasons
+    .filter((s) => s.seasonNumber > currentSeason)
+    .sort((a, b) => a.seasonNumber - b.seasonNumber)[0];
+  if (nextSeasonObj) {
+    return {
+      season: nextSeasonObj.seasonNumber,
+      episode: 1,
+      code: `S${String(nextSeasonObj.seasonNumber).padStart(2, '0')}E01`,
+    };
+  }
+  return null;
+}
+
+function extractReleaseSignature(source: StreamSource): string | null {
+  const sample = (source.fileName || source.rawTitle.split('\n')[0] || '').trim();
+  const bracketGroup = /^\[([^\]]{2,24})\]/.exec(sample)?.[1]?.trim().toLowerCase();
+  if (bracketGroup) return bracketGroup;
+  const dashGroup = /-([A-Za-z0-9]{2,18})(?:\.[a-z0-9]{2,4})?$/.exec(sample)?.[1]?.toLowerCase();
+  if (dashGroup) return dashGroup;
+  return null;
+}
+
+export function pickBestSameProviderSource(
+  candidates: StreamSource[],
+  currentSource: StreamSource,
+): StreamSource | null {
+  const targetBadge = currentSource.providerBadge.trim().toLowerCase();
+  const sameProvider = candidates.filter(
+    (c) =>
+      c.provider === currentSource.provider &&
+      (!targetBadge || c.providerBadge.trim().toLowerCase() === targetBadge),
+  );
+  if (sameProvider.length === 0) return null;
+
+  const currentSig = extractReleaseSignature(currentSource);
+  const scored = sameProvider.map((cand) => {
+    let score = cand.score;
+    if (cand.isCachedOnDebrid) score += 900;
+    const candSig = extractReleaseSignature(cand);
+    if (currentSig && candSig && currentSig === candSig) score += 700;
+    if (cand.audio.isFrenchAudio === currentSource.audio.isFrenchAudio) score += 320;
+    if (cand.audio.variant === currentSource.audio.variant) score += 180;
+    if (cand.resolution === currentSource.resolution) score += 160;
+    if (cand.subtitles.hasFrench === currentSource.subtitles.hasFrench) score += 100;
+    return { cand, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  return scored[0]?.cand ?? null;
+}
+
+/**
+ * Résout automatiquement l'épisode suivant en conservant le même fournisseur :
+ * 1) Vérifie d'abord si le torrent/pack déjà ouvert sur TorBox ou AllDebrid contient l'épisode suivant (instantané).
+ * 2) Sinon cherche les sources de l'épisode suivant et prend la meilleure du même fournisseur / même team.
+ * 3) Retourne null si aucun flux du même fournisseur n'est disponible (l'utilisateur choisit alors manuellement).
+ */
+export async function resolveNextEpisodeSameProvider(params: {
+  detail: MediaDetail;
+  currentPlayback: ResolvedPlayback;
+  nextSeason: number;
+  nextEpisode: number;
+  settings: AppSettings;
+  addons: StremioAddonConfig[];
+}): Promise<ResolvedPlayback | null> {
+  const { detail, currentPlayback, nextSeason, nextEpisode, settings, addons } = params;
+  const epCode = `S${String(nextSeason).padStart(2, '0')}E${String(nextEpisode).padStart(2, '0')}`;
+  const subtitle = `${epCode} · ${currentPlayback.source.resolutionLabel}`;
+  const tbKey = settings.torBoxApiKey.trim();
+  const adKey = settings.allDebridApiKey.trim();
+
+  // 1. Même pack / torrent déjà présent dans le cloud (TorBox ou AllDebrid)
+  if (currentPlayback.torrentId != null) {
+    if (currentPlayback.fileId != null && tbKey) {
+      try {
+        const packHit = await resolveNextEpisodeInSameTorBoxPack(
+          tbKey,
+          currentPlayback.torrentId,
+          currentPlayback.fileId,
+          nextSeason,
+          nextEpisode,
+        );
+        if (packHit) {
+          return {
+            streamUrl: packHit.streamUrl,
+            title: detail.item.title,
+            subtitle,
+            torrentId: packHit.torrentId,
+            fileId: packHit.fileId,
+            infoHash: currentPlayback.infoHash,
+            isFromCache: true,
+            source: currentPlayback.source,
+          };
+        }
+      } catch {
+        // Poursuit vers la recherche du même fournisseur
+      }
+    } else if (adKey) {
+      try {
+        const packHit = await resolveNextEpisodeInSameAllDebridPack(
+          adKey,
+          currentPlayback.torrentId,
+          nextSeason,
+          nextEpisode,
+        );
+        if (packHit) {
+          return {
+            streamUrl: packHit.streamUrl,
+            title: detail.item.title,
+            subtitle,
+            torrentId: packHit.magnetId,
+            infoHash: currentPlayback.infoHash,
+            isFromCache: true,
+            source: currentPlayback.source,
+          };
+        }
+      } catch {
+        // Poursuit vers la recherche du même fournisseur
+      }
+    }
+  }
+
+  // 2. Recherche sur l'épisode suivant en restreignant au même fournisseur
+  const searchRes = await searchAllSources({
+    detail,
+    settings,
+    addons,
+    season: nextSeason,
+    episode: nextEpisode,
+    filterMode: 'ALL_ELIGIBLE',
+  });
+
+  const bestSame = pickBestSameProviderSource(
+    searchRes.rankedSources.length > 0 ? searchRes.rankedSources : searchRes.allRawSources,
+    currentPlayback.source,
+  );
+  if (!bestSame) return null;
+
+  try {
+    return await resolvePlaybackSource({
+      source: bestSame,
+      title: detail.item.title,
+      subtitle: `${epCode} · ${bestSame.resolutionLabel}`,
+      settings,
+      season: nextSeason,
+      episode: nextEpisode,
+    });
+  } catch {
+    return null;
+  }
 }

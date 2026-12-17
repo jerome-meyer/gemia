@@ -9,6 +9,7 @@ import com.gemio.app.data.remote.TorBoxApi
 import com.gemio.app.domain.model.AppSettings
 import com.gemio.app.domain.model.DebridProvider
 import com.gemio.app.domain.model.MediaDetail
+import com.gemio.app.domain.model.MediaType
 import com.gemio.app.domain.model.ProviderFilter
 import com.gemio.app.domain.model.ResolvedPlayback
 import com.gemio.app.domain.model.SourceProvider
@@ -296,6 +297,154 @@ class SourceOrchestrator(
                 isCachedOnTorBox = h != null && h in torBoxCached,
                 isCachedOnAllDebrid = h != null && h in allDebridCached
             )
+        }
+    }
+
+    data class NextEpisodeTarget(
+        val season: Int,
+        val episode: Int
+    ) {
+        val code: String get() = "S%02dE%02d".format(season, episode)
+    }
+
+    suspend fun resolveNextEpisodeSameProvider(
+        detail: MediaDetail,
+        currentSource: StreamSource,
+        currentTorrentId: Int?,
+        currentFileId: Int?,
+        currentInfoHash: String?,
+        currentDebridProvider: DebridProvider,
+        nextSeason: Int,
+        nextEpisode: Int,
+        nextEpisodeTitle: String?,
+        settings: AppSettings
+    ): ResolvedPlayback? {
+        val epCode = "S%02dE%02d".format(nextSeason, nextEpisode)
+        val subtitle = if (!nextEpisodeTitle.isNullOrBlank()) "$epCode · $nextEpisodeTitle" else epCode
+
+        // 1. Vérifie d'abord si le pack déjà présent sur TorBox ou AllDebrid contient l'épisode suivant
+        if (currentTorrentId != null) {
+            val packHit = when (currentDebridProvider) {
+                DebridProvider.TORBOX -> if (settings.torBoxApiKey.isNotBlank()) {
+                    runCatching {
+                        torBoxApi.resolveNextEpisodeInSamePack(
+                            apiKey = settings.torBoxApiKey,
+                            torrentId = currentTorrentId,
+                            currentFileId = currentFileId,
+                            nextSeason = nextSeason,
+                            nextEpisode = nextEpisode
+                        )
+                    }.getOrNull()
+                } else null
+                DebridProvider.ALLDEBRID -> if (settings.allDebridApiKey.isNotBlank()) {
+                    runCatching {
+                        allDebridApi.resolveNextEpisodeInSamePack(
+                            apiKey = settings.allDebridApiKey,
+                            magnetId = currentTorrentId,
+                            currentFileId = currentFileId,
+                            nextSeason = nextSeason,
+                            nextEpisode = nextEpisode
+                        )
+                    }.getOrNull()
+                } else null
+            }
+            if (packHit != null) {
+                return ResolvedPlayback(
+                    streamUrl = packHit.third,
+                    title = detail.item.title,
+                    subtitle = subtitle,
+                    torrentId = packHit.first,
+                    fileId = packHit.second,
+                    infoHash = currentInfoHash,
+                    isFromCache = true,
+                    debridProvider = currentDebridProvider,
+                    source = currentSource
+                )
+            }
+        }
+
+        // 2. Sinon recherche les sources de l'épisode suivant et garde le même fournisseur / même team
+        val searchRes = runCatching {
+            searchSources(
+                detail = detail,
+                settings = settings,
+                season = nextSeason,
+                episode = nextEpisode,
+                filterMode = StreamFilterMode.ALL_ELIGIBLE
+            )
+        }.getOrNull() ?: return null
+
+        val pool = searchRes.rankedSources.ifEmpty { searchRes.allRawSources }
+        val sameProviderBest = pickBestSameProviderSource(pool, currentSource) ?: return null
+
+        return runCatching {
+            resolvePlayback(
+                source = sameProviderBest,
+                title = detail.item.title,
+                subtitle = subtitle,
+                settings = settings,
+                season = nextSeason,
+                episode = nextEpisode
+            )
+        }.getOrNull()
+    }
+
+    companion object {
+        fun computeNextEpisodeTarget(
+            detail: MediaDetail?,
+            currentSeason: Int?,
+            currentEpisode: Int?
+        ): NextEpisodeTarget? {
+            if (detail == null || detail.item.mediaType == MediaType.MOVIE || currentSeason == null || currentEpisode == null) {
+                return null
+            }
+            val seasons = detail.seasons.filter { it.seasonNumber > 0 && it.episodeCount > 0 }
+            if (seasons.isEmpty()) return null
+
+            val curSeasonObj = seasons.firstOrNull { it.seasonNumber == currentSeason }
+            if (curSeasonObj != null && currentEpisode < curSeasonObj.episodeCount) {
+                return NextEpisodeTarget(currentSeason, currentEpisode + 1)
+            }
+
+            val nextSeasonObj = seasons
+                .filter { it.seasonNumber > currentSeason }
+                .minByOrNull { it.seasonNumber }
+            if (nextSeasonObj != null) {
+                return NextEpisodeTarget(nextSeasonObj.seasonNumber, 1)
+            }
+            return null
+        }
+
+        private fun extractReleaseSignature(source: StreamSource): String? {
+            val sample = (source.fileName ?: source.rawTitle.lineSequence().firstOrNull().orEmpty()).trim()
+            val bracket = Regex("""^\[([^\]]{2,24})]""").find(sample)?.groupValues?.getOrNull(1)?.trim()?.lowercase()
+            if (!bracket.isNullOrBlank()) return bracket
+            return Regex("""-([A-Za-z0-9]{2,18})(?:\.[a-z0-9]{2,4})?$""").find(sample)?.groupValues?.getOrNull(1)?.lowercase()
+        }
+
+        fun pickBestSameProviderSource(
+            candidates: List<StreamSource>,
+            currentSource: StreamSource
+        ): StreamSource? {
+            val targetBadge = currentSource.providerBadge.trim().lowercase()
+            val sameProvider = candidates.filter { c ->
+                c.provider == currentSource.provider &&
+                    (targetBadge.isBlank() || c.providerBadge.trim().lowercase() == targetBadge)
+            }
+            if (sameProvider.isEmpty()) return null
+
+            val currentSig = extractReleaseSignature(currentSource)
+            return sameProvider.maxByOrNull { cand ->
+                var score = cand.score
+                if (cand.isCached) score += 900
+                val candSig = extractReleaseSignature(cand)
+                if (currentSig != null && candSig != null && currentSig == candSig) score += 700
+                if (cand.audio.isFrenchAudio == currentSource.audio.isFrenchAudio) score += 320
+                if (cand.audio.variant == currentSource.audio.variant) score += 180
+                if (cand.resolution == currentSource.resolution) score += 160
+                if (cand.subtitles.hasFrench == currentSource.subtitles.hasFrench) score += 100
+                score
+            }
         }
     }
 }
