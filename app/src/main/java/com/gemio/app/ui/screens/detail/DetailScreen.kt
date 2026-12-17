@@ -1,6 +1,13 @@
 package com.gemio.app.ui.screens.detail
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,23 +34,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,12 +75,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.gemio.app.AppContainer
 import com.gemio.app.core.database.FavoriteEntity
 import com.gemio.app.data.player.ExternalPlayerHelper
 import com.gemio.app.domain.engine.SourceSearchResult
+import com.gemio.app.domain.engine.StreamRanker
 import com.gemio.app.domain.model.EpisodeItem
 import com.gemio.app.domain.model.MediaDetail
 import com.gemio.app.domain.model.MediaType
@@ -82,20 +96,15 @@ import com.gemio.app.ui.screens.player.FallbackPlayerDialog
 import com.gemio.app.ui.screens.player.PlayerActivity
 import com.gemio.app.ui.theme.ContentSurfaceCard
 import com.gemio.app.ui.theme.GemioColors
-import com.gemio.app.ui.theme.GlassVariant
 import com.gemio.app.ui.theme.LiquidGlassButton
 import com.gemio.app.ui.theme.LiquidGlassChip
-import com.gemio.app.ui.theme.LiquidGlassOrb
-import com.gemio.app.ui.theme.LocalHazeState
 import com.gemio.app.ui.theme.glassPaddingForTv
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private val DetailBackdropFade = Brush.verticalGradient(
-    colors = listOf(Color(0x66000000), Color(0x44000000), Color(0xDD000000), GemioColors.DeepVoid)
+    colors = listOf(Color(0x880B0B0E), Color(0x330B0B0E), Color(0xCC0B0B0E), GemioColors.DeepVoid)
 )
 
 @Composable
@@ -118,6 +127,11 @@ fun DetailScreen(
             .filter { it.tmdbId == tmdbId && it.season != null && it.episode != null }
             .associateBy { "${it.season}:${it.episode}" }
     }
+    val latestShowProgress = remember(recentProgress, tmdbId) {
+        recentProgress
+            .filter { it.tmdbId == tmdbId && it.season != null && it.episode != null }
+            .maxByOrNull { it.updatedAt }
+    }
 
     var detail by remember { mutableStateOf<MediaDetail?>(null) }
     var loadingDetail by remember { mutableStateOf(true) }
@@ -125,9 +139,13 @@ fun DetailScreen(
 
     var selectedSeason by remember { mutableIntStateOf(1) }
     var episodes by remember { mutableStateOf<List<EpisodeItem>>(emptyList()) }
+    var loadingEpisodes by remember { mutableStateOf(false) }
     var selectedEpisode by remember { mutableStateOf<EpisodeItem?>(null) }
     var seasonDropdownExpanded by remember { mutableStateOf(false) }
-    var showAllEpisodes by remember { mutableStateOf(false) }
+    var overviewExpanded by remember { mutableStateOf(false) }
+
+    // Vue 2 dédiée « Sources » : ne s'affiche QUE lorsqu'on clique sur un épisode ou sur « Voir les sources » d'un film
+    var showSourcesPage by remember { mutableStateOf(false) }
     var fallbackNotice by remember { mutableStateOf<String?>(null) }
 
     var searchResult by remember { mutableStateOf<SourceSearchResult?>(null) }
@@ -145,6 +163,12 @@ fun DetailScreen(
 
     val pad = glassPaddingForTv(isTv)
 
+    // Le bouton Retour système ferme d'abord la page Sources pour revenir aux épisodes
+    BackHandler(enabled = showSourcesPage) {
+        sourceSearchJob?.cancel()
+        showSourcesPage = false
+    }
+
     fun runSourceSearch(
         currentDetail: MediaDetail,
         season: Int?,
@@ -155,6 +179,9 @@ fun DetailScreen(
         val job = scope.launch {
             searchingSources = true
             playbackError = null
+            searchResult = null
+            displayedSources = emptyList()
+            lastResolvedPlayback = null
             runCatching {
                 container.sourceOrchestrator.searchSources(
                     detail = currentDetail,
@@ -177,6 +204,46 @@ fun DetailScreen(
         sourceSearchJob = job
     }
 
+    fun openSourcesForEpisode(curDetail: MediaDetail, ep: EpisodeItem) {
+        selectedEpisode = ep
+        fallbackNotice = null
+        showSourcesPage = true
+        runSourceSearch(curDetail, ep.seasonNumber, ep.episodeNumber)
+    }
+
+    fun openSourcesForMovie(curDetail: MediaDetail) {
+        selectedEpisode = null
+        fallbackNotice = null
+        showSourcesPage = true
+        runSourceSearch(curDetail, null, null)
+    }
+
+    fun loadSeason(seasonNumber: Int, tmdbKey: String, autoSelectEpisode: Int? = null, openSourcesForSelected: Boolean = false) {
+        val curDetail = detail
+        seasonLoadJob?.cancel()
+        seasonLoadJob = scope.launch {
+            loadingEpisodes = true
+            runCatching {
+                container.tmdbApi.getSeasonEpisodes(tmdbKey, tmdbId, seasonNumber)
+            }.onSuccess { eps ->
+                episodes = eps
+                val chosen = if (autoSelectEpisode != null) {
+                    eps.firstOrNull { it.episodeNumber == autoSelectEpisode } ?: eps.firstOrNull()
+                } else {
+                    eps.firstOrNull()
+                }
+                selectedEpisode = chosen
+                if (openSourcesForSelected && curDetail != null && chosen != null) {
+                    showSourcesPage = true
+                    runSourceSearch(curDetail, chosen.seasonNumber, chosen.episodeNumber)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+            }
+            loadingEpisodes = false
+        }
+    }
+
     LaunchedEffect(tmdbId, mediaType, settings?.tmdbApiKey) {
         val key = settings?.tmdbApiKey.orEmpty()
         if (key.isBlank()) {
@@ -190,21 +257,20 @@ fun DetailScreen(
             container.tmdbApi.getDetail(key, tmdbId, mediaType)
         }.onSuccess { loaded ->
             detail = loaded
-            if (loaded.item.mediaType == MediaType.MOVIE) {
-                runSourceSearch(loaded, null, null)
-            } else {
-                val firstSeason = loaded.seasons.firstOrNull()?.seasonNumber ?: 1
-                selectedSeason = firstSeason
+            if (loaded.item.mediaType != MediaType.MOVIE && loaded.seasons.isNotEmpty()) {
+                val desiredSeason = latestShowProgress?.season?.takeIf { sNum ->
+                    loaded.seasons.any { it.seasonNumber == sNum }
+                } ?: loaded.seasons.first().seasonNumber
+                selectedSeason = desiredSeason
+                loadingEpisodes = true
                 runCatching {
-                    container.tmdbApi.getSeasonEpisodes(key, tmdbId, firstSeason)
+                    container.tmdbApi.getSeasonEpisodes(key, tmdbId, desiredSeason)
                 }.onSuccess { eps ->
                     episodes = eps
-                    val firstEp = eps.firstOrNull()
-                    selectedEpisode = firstEp
-                    if (firstEp != null) {
-                        runSourceSearch(loaded, firstEp.seasonNumber, firstEp.episodeNumber)
-                    }
+                    val resumeEp = latestShowProgress?.takeIf { it.season == desiredSeason }?.episode
+                    selectedEpisode = eps.firstOrNull { it.episodeNumber == resumeEp } ?: eps.firstOrNull()
                 }
+                loadingEpisodes = false
             }
         }.onFailure { err ->
             detailError = err.message ?: "Impossible de charger la fiche"
@@ -212,7 +278,7 @@ fun DetailScreen(
         loadingDetail = false
     }
 
-    // Au retour du lecteur : si « Épisode suivant » n'a pas trouvé le même fournisseur, bascule directement sur l'épisode suivant
+    // Au retour du lecteur : si « Épisode suivant » n'a pas trouvé le même fournisseur, ouvre directement la page Sources de l'épisode suivant
     LifecycleResumeEffect(detail, settings?.tmdbApiKey) {
         val pending = container.pendingEpisodeFallback
         val curDetail = detail
@@ -222,23 +288,16 @@ fun DetailScreen(
             val key = settings?.tmdbApiKey.orEmpty()
             if (selectedSeason != pending.season && key.isNotBlank()) {
                 selectedSeason = pending.season
-                showAllEpisodes = false
-                seasonLoadJob?.cancel()
-                seasonLoadJob = scope.launch {
-                    runCatching {
-                        container.tmdbApi.getSeasonEpisodes(key, tmdbId, pending.season)
-                    }.onSuccess { eps ->
-                        episodes = eps
-                        val targetEp = eps.firstOrNull { it.episodeNumber == pending.episode } ?: eps.firstOrNull()
-                        selectedEpisode = targetEp
-                        targetEp?.let { runSourceSearch(curDetail, it.seasonNumber, it.episodeNumber) }
-                    }
-                }
+                loadSeason(
+                    seasonNumber = pending.season,
+                    tmdbKey = key,
+                    autoSelectEpisode = pending.episode,
+                    openSourcesForSelected = true
+                )
             } else {
                 val targetEp = episodes.firstOrNull { it.episodeNumber == pending.episode }
-                if (targetEp != null) {
-                    selectedEpisode = targetEp
-                }
+                if (targetEp != null) selectedEpisode = targetEp
+                showSourcesPage = true
                 runSourceSearch(curDetail, pending.season, pending.episode)
             }
         }
@@ -383,727 +442,876 @@ fun DetailScreen(
         }
     }
 
+    fun toggleFavorite(curDetail: MediaDetail) {
+        scope.launch {
+            if (isFavorite) {
+                container.database.favoriteDao().deleteByKey(favKey)
+            } else {
+                container.database.favoriteDao().upsert(
+                    FavoriteEntity(
+                        key = favKey,
+                        tmdbId = curDetail.item.id,
+                        mediaType = curDetail.item.mediaType.name,
+                        title = curDetail.item.title,
+                        posterPath = curDetail.item.posterPath,
+                        backdropPath = curDetail.item.backdropPath,
+                        year = curDetail.item.releaseYear,
+                        rating = curDetail.item.voteAverage
+                    )
+                )
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(GemioColors.DeepVoid)
     ) {
-        if (loadingDetail) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
-            }
-        } else if (detailError != null || detail == null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(pad),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(detailError ?: "Contenu introuvable", color = GemioColors.RoseDanger, fontSize = 15.sp)
-                Spacer(Modifier.height(16.dp))
-                LiquidGlassButton(onClick = onBack) {
-                    Text("Retour", color = Color.White)
+        when {
+            loadingDetail -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = GemioColors.NetflixRed, strokeWidth = 3.dp)
                 }
             }
-        } else {
-            val curDetail = detail!!
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = if (isTv) 44.dp else 56.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
-            ) {
-                // En-tête cinéma immersif + orbes circulaires iOS 26 Liquid Glass flottants (Retour / Ma Liste)
-                item(key = "detail_hero") {
-                    val detailHazeState = rememberHazeState()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(if (isTv) 330.dp else 315.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .hazeSource(state = detailHazeState)
-                        ) {
-                            if (!curDetail.item.backdropUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = curDetail.item.backdropUrl,
-                                    contentDescription = curDetail.item.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            Box(modifier = Modifier.fillMaxSize().background(DetailBackdropFade))
+            detailError != null || detail == null -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(pad),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(detailError ?: "Contenu introuvable", color = GemioColors.RoseDanger, fontSize = 15.sp)
+                    Spacer(Modifier.height(16.dp))
+                    LiquidGlassButton(onClick = onBack) {
+                        Text("Retour", color = Color.White)
+                    }
+                }
+            }
+            else -> {
+                val curDetail = detail!!
+                AnimatedContent(
+                    targetState = showSourcesPage,
+                    transitionSpec = {
+                        if (targetState) {
+                            (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 5 } + fadeOut())
+                        } else {
+                            (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { it / 3 } + fadeOut())
                         }
-
-                        // Orbes circulaires Clear Liquid Glass temps réel (signature iOS 26)
-                        androidx.compose.runtime.CompositionLocalProvider(LocalHazeState provides detailHazeState) {
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .fillMaxWidth()
-                                    .statusBarsPadding()
-                                    .padding(horizontal = pad, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                LiquidGlassOrb(
-                                    onClick = onBack,
-                                    size = 46.dp,
-                                    variant = GlassVariant.CLEAR
+                    },
+                    label = "detail_sources_transition"
+                ) { viewingSources ->
+                    if (!viewingSources) {
+                        // =========================================================
+                        // VUE 1 : FICHE NETFLIX PURE (Titre, Image, Description, Épisodes)
+                        // =========================================================
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = if (isTv) 44.dp else 48.dp)
+                        ) {
+                            // 1. Backdrop cinéma propre + boutons flottants Retour / Ma Liste
+                            item(key = "detail_hero") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(if (isTv) 320.dp else 270.dp)
+                                        .background(Color(0xFF101015))
                                 ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.ArrowBack,
-                                        contentDescription = "Retour",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
+                                    val heroUrl = curDetail.item.backdropUrl ?: curDetail.item.posterUrl
+                                    if (!heroUrl.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = heroUrl,
+                                            contentDescription = curDetail.item.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(DetailBackdropFade)
                                     )
-                                }
 
-                                LiquidGlassOrb(
-                                    onClick = {
-                                        scope.launch {
-                                            if (isFavorite) {
-                                                container.database.favoriteDao().deleteByKey(favKey)
-                                            } else {
-                                                container.database.favoriteDao().upsert(
-                                                    FavoriteEntity(
-                                                        key = favKey,
-                                                        tmdbId = curDetail.item.id,
-                                                        mediaType = curDetail.item.mediaType.name,
-                                                        title = curDetail.item.title,
-                                                        posterPath = curDetail.item.posterPath,
-                                                        backdropPath = curDetail.item.backdropPath,
-                                                        year = curDetail.item.releaseYear,
-                                                        rating = curDetail.item.voteAverage
-                                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .fillMaxWidth()
+                                            .statusBarsPadding()
+                                            .padding(horizontal = pad, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0x99000000))
+                                                .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                                                .clickable(onClick = onBack),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                                contentDescription = "Retour",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0x99000000))
+                                                .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                                                .clickable { toggleFavorite(curDetail) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                                contentDescription = if (isFavorite) "Retirer de ma liste" else "Ajouter à ma liste",
+                                                tint = if (isFavorite) GemioColors.NetflixRedSoft else Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2. Titre, métadonnées, CTA Lecture + Ma Liste, Synopsis (façon Netflix mobile)
+                            item(key = "detail_info") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = pad),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = curDetail.item.title,
+                                        fontSize = 26.sp,
+                                        lineHeight = 31.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = (-0.5).sp,
+                                        color = Color.White
+                                    )
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(GemioColors.NetflixRed)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = curDetail.item.mediaType.labelFr.uppercase(),
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                        if (!curDetail.item.releaseYear.isNullOrBlank()) {
+                                            Text(
+                                                text = curDetail.item.releaseYear,
+                                                color = GemioColors.TextSecondary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                        if (curDetail.seasons.isNotEmpty()) {
+                                            val count = curDetail.seasons.size
+                                            Text(
+                                                text = "$count saison${if (count > 1) "s" else ""}",
+                                                color = GemioColors.TextSecondary,
+                                                fontSize = 13.sp
+                                            )
+                                        } else if (curDetail.runtimeMinutes != null && curDetail.runtimeMinutes > 0) {
+                                            Text(
+                                                text = "${curDetail.runtimeMinutes} min",
+                                                color = GemioColors.TextSecondary,
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                        if (curDetail.item.voteAverage > 0.0) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Star,
+                                                    contentDescription = null,
+                                                    tint = GemioColors.AmberWarn,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                                Text(
+                                                    text = "%.1f".format(curDetail.item.voteAverage),
+                                                    color = Color.White,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold
                                                 )
                                             }
                                         }
-                                    },
-                                    size = 46.dp,
-                                    variant = GlassVariant.CLEAR
-                                ) {
-                                    Icon(
-                                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                        contentDescription = if (isFavorite) "Retirer de ma liste" else "Ajouter à ma liste",
-                                        tint = if (isFavorite) GemioColors.RoseDanger else Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                    }
+
+                                    if (curDetail.genres.isNotEmpty()) {
+                                        Text(
+                                            text = curDetail.genres.joinToString(" · "),
+                                            color = GemioColors.TextMuted,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+
+                                    // Bouton principal blanc pleine largeur façon Netflix
+                                    val isMovie = curDetail.item.mediaType == MediaType.MOVIE
+                                    val primaryEp = selectedEpisode ?: episodes.firstOrNull()
+                                    val hasResume = !isMovie && latestShowProgress != null
+                                    val primaryLabel = when {
+                                        isMovie -> "Voir les sources · Lecture"
+                                        primaryEp != null && hasResume -> "Reprendre ${primaryEp.code}"
+                                        primaryEp != null -> "Regarder ${primaryEp.code}"
+                                        else -> "Voir les sources"
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                if (isMovie) {
+                                                    openSourcesForMovie(curDetail)
+                                                } else if (primaryEp != null) {
+                                                    openSourcesForEpisode(curDetail, primaryEp)
+                                                }
+                                            },
+                                            enabled = isMovie || primaryEp != null,
+                                            modifier = Modifier.weight(1f),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = Color.White,
+                                                contentColor = Color.Black
+                                            ),
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(vertical = 12.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(21.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                text = primaryLabel,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 14.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { toggleFavorite(curDetail) },
+                                            border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = Color(0x16FFFFFF),
+                                                contentColor = Color.White
+                                            ),
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isFavorite) Icons.Rounded.Check else Icons.Rounded.BookmarkBorder,
+                                                contentDescription = null,
+                                                tint = if (isFavorite) GemioColors.EmeraldCache else Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                text = if (isFavorite) "Ma Liste" else "+ Liste",
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                    }
+
+                                    if (curDetail.item.overview.isNotBlank()) {
+                                        Text(
+                                            text = curDetail.item.overview,
+                                            color = Color(0xD6FFFFFF),
+                                            fontSize = 14.sp,
+                                            lineHeight = 20.sp,
+                                            maxLines = if (overviewExpanded) Int.MAX_VALUE else 4,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .padding(top = 4.dp)
+                                                .clickable { overviewExpanded = !overviewExpanded }
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 3. Section Épisodes pure façon Netflix (UNIQUEMENT pour Séries & Animés)
+                            if (curDetail.seasons.isNotEmpty()) {
+                                item(key = "episodes_section_header") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 22.dp)
+                                    ) {
+                                        HorizontalDivider(color = Color(0x18FFFFFF), thickness = 1.dp)
+                                        Spacer(Modifier.height(16.dp))
+
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = pad),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (curDetail.seasons.size > 1) {
+                                                Box {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(GemioColors.SurfaceElevated)
+                                                            .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(8.dp))
+                                                            .clickable { seasonDropdownExpanded = true }
+                                                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "Saison $selectedSeason",
+                                                            color = Color.White,
+                                                            fontSize = 14.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                        Icon(
+                                                            imageVector = if (seasonDropdownExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                            contentDescription = "Changer de saison",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+
+                                                    DropdownMenu(
+                                                        expanded = seasonDropdownExpanded,
+                                                        onDismissRequest = { seasonDropdownExpanded = false },
+                                                        modifier = Modifier.background(GemioColors.SurfaceElevated)
+                                                    ) {
+                                                        curDetail.seasons.forEach { season ->
+                                                            val isCur = season.seasonNumber == selectedSeason
+                                                            DropdownMenuItem(
+                                                                text = {
+                                                                    Row(
+                                                                        modifier = Modifier.fillMaxWidth(),
+                                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                                        verticalAlignment = Alignment.CenterVertically
+                                                                    ) {
+                                                                        Text(
+                                                                            text = "Saison ${season.seasonNumber}",
+                                                                            color = if (isCur) GemioColors.NetflixRedSoft else Color.White,
+                                                                            fontWeight = if (isCur) FontWeight.ExtraBold else FontWeight.Medium,
+                                                                            fontSize = 14.sp
+                                                                        )
+                                                                        Spacer(Modifier.width(16.dp))
+                                                                        Text(
+                                                                            text = "${season.episodeCount} ép.",
+                                                                            color = GemioColors.TextMuted,
+                                                                            fontSize = 12.sp
+                                                                        )
+                                                                    }
+                                                                },
+                                                                onClick = {
+                                                                    seasonDropdownExpanded = false
+                                                                    if (season.seasonNumber != selectedSeason) {
+                                                                        selectedSeason = season.seasonNumber
+                                                                        val key = settings?.tmdbApiKey.orEmpty()
+                                                                        if (key.isNotBlank()) {
+                                                                            loadSeason(season.seasonNumber, key)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                Text(
+                                                    text = "Épisodes",
+                                                    color = Color.White,
+                                                    fontSize = 17.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+
+                                            Text(
+                                                text = "${episodes.size} épisode${if (episodes.size > 1) "s" else ""}",
+                                                color = GemioColors.TextMuted,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                    }
+                                }
+
+                                if (loadingEpisodes) {
+                                    item(key = "episodes_loading") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 32.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = GemioColors.NetflixRed,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    items(
+                                        items = episodes,
+                                        key = { ep -> "netflix_ep_${ep.seasonNumber}_${ep.episodeNumber}" }
+                                    ) { ep ->
+                                        val prog = episodeProgressMap["${ep.seasonNumber}:${ep.episodeNumber}"]
+                                        val ratio = if (prog != null && prog.durationMs > 0L) {
+                                            (prog.positionMs.toFloat() / prog.durationMs.toFloat()).coerceIn(0.03f, 1f)
+                                        } else 0f
+                                        val isWatched = ratio >= 0.9f
+
+                                        // Vrai design d'épisode Netflix Mobile :
+                                        // Haut = miniature 16:9 + Titre (2 lignes) + durée
+                                        // Bas = synopsis pleine largeur qui respire proprement !
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { openSourcesForEpisode(curDetail, ep) }
+                                                .padding(horizontal = pad, vertical = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(128.dp)
+                                                        .aspectRatio(16f / 9f)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(GemioColors.SurfaceElevated)
+                                                ) {
+                                                    if (!ep.stillUrl.isNullOrBlank()) {
+                                                        AsyncImage(
+                                                            model = ep.stillUrl,
+                                                            contentDescription = ep.name,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            Icons.Rounded.Movie,
+                                                            contentDescription = null,
+                                                            tint = Color(0x45FFFFFF),
+                                                            modifier = Modifier.align(Alignment.Center).size(24.dp)
+                                                        )
+                                                    }
+
+                                                    // Bouton Play discret centré façon Netflix
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.Center)
+                                                            .size(32.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(0x99000000))
+                                                            .border(1.5.dp, Color(0xCCFFFFFF), CircleShape),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.PlayArrow,
+                                                            contentDescription = null,
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(19.dp)
+                                                        )
+                                                    }
+
+                                                    if (isWatched) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .padding(5.dp)
+                                                                .size(18.dp)
+                                                                .clip(CircleShape)
+                                                                .background(GemioColors.EmeraldCache),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Rounded.Check,
+                                                                contentDescription = "Vu",
+                                                                tint = Color.Black,
+                                                                modifier = Modifier.size(12.dp)
+                                                            )
+                                                        }
+                                                    } else if (ratio > 0f) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(Alignment.BottomCenter)
+                                                                .fillMaxWidth()
+                                                                .height(3.dp)
+                                                                .background(Color(0x45FFFFFF))
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .fillMaxHeight()
+                                                                    .fillMaxWidth(ratio)
+                                                                    .background(GemioColors.NetflixRed)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${ep.episodeNumber}. ${ep.name}",
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 14.sp,
+                                                        lineHeight = 19.sp,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    val epMeta = listOfNotNull(
+                                                        ep.runtimeMinutes?.takeIf { it > 0 }?.let { "${it} min" },
+                                                        if (ep.absoluteEpisodeNumber != null && ep.absoluteEpisodeNumber != ep.episodeNumber) {
+                                                            "Ép. ${ep.absoluteEpisodeNumber}"
+                                                        } else null
+                                                    ).joinToString(" · ")
+                                                    if (epMeta.isNotBlank()) {
+                                                        Text(
+                                                            text = epMeta,
+                                                            color = GemioColors.TextMuted,
+                                                            fontSize = 12.sp
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            if (ep.overview.isNotBlank()) {
+                                                Text(
+                                                    text = ep.overview,
+                                                    color = Color(0xB8EBEBF5),
+                                                    fontSize = 13.sp,
+                                                    lineHeight = 18.sp,
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+
+                                        HorizontalDivider(
+                                            color = Color(0x12FFFFFF),
+                                            thickness = 1.dp,
+                                            modifier = Modifier.padding(horizontal = pad)
+                                        )
+                                    }
                                 }
                             }
                         }
-
-                        // Titre + Poster posé en bas du backdrop
-                        Row(
+                    } else {
+                        // =========================================================
+                        // VUE 2 : PAGE DÉDIÉE « SOURCES » (s'ouvre au clic sur un épisode / film)
+                        // =========================================================
+                        val activeEp = selectedEpisode
+                        Column(
                             modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .padding(horizontal = pad, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.Bottom
+                                .fillMaxSize()
+                                .background(GemioColors.DeepVoid)
                         ) {
-                            if (!curDetail.item.posterUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = curDetail.item.posterUrl,
-                                    contentDescription = curDetail.item.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .width(96.dp)
-                                        .height(144.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(GemioColors.SurfaceGrouped)
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            // En-tête fixe propre de la page Sources
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFA0B0B0E))
+                                    .statusBarsPadding()
+                                    .padding(horizontal = pad, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text(
-                                    text = curDetail.item.title,
-                                    fontSize = 24.sp,
-                                    lineHeight = 29.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.4).sp,
-                                    color = Color.White,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val metaLine = listOfNotNull(
-                                    curDetail.item.mediaType.labelFr,
-                                    curDetail.item.releaseYear,
-                                    curDetail.runtimeMinutes?.let { "${it} min" },
-                                    if (curDetail.item.voteAverage > 0) "★ %.1f".format(curDetail.item.voteAverage) else null
-                                ).joinToString(" · ")
-                                Text(metaLine, color = GemioColors.TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                if (curDetail.genres.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0x1CFFFFFF))
+                                        .clickable {
+                                            sourceSearchJob?.cancel()
+                                            showSourcesPage = false
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Retour aux épisodes",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = curDetail.genres.joinToString(" · "),
-                                        color = GemioColors.TextMuted,
+                                        text = curDetail.item.title,
+                                        color = Color.White,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = activeEp?.let { "${it.cardCode} · ${it.name}" }
+                                            ?: listOfNotNull("Sources disponibles", curDetail.item.releaseYear).joinToString(" · "),
+                                        color = GemioColors.TextSecondary,
                                         fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0x18FFFFFF))
+                                        .clickable(enabled = !searchingSources) {
+                                            runSourceSearch(
+                                                curDetail,
+                                                activeEp?.seasonNumber,
+                                                activeEp?.episodeNumber
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Refresh,
+                                        contentDescription = "Actualiser les sources",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
-                        }
-                    }
-                }
+                            HorizontalDivider(color = Color(0x16FFFFFF), thickness = 1.dp)
 
-                // Synopsis épuré
-                if (curDetail.item.overview.isNotBlank()) {
-                    item(key = "detail_overview") {
-                        Text(
-                            text = curDetail.item.overview,
-                            color = GemioColors.TextSecondary,
-                            fontSize = 14.sp,
-                            lineHeight = 21.sp,
-                            modifier = Modifier.padding(horizontal = pad)
-                        )
-                    }
-                }
-
-                // Notification contextuelle (retour depuis « Épisode suivant » si même fournisseur indisponible)
-                if (fallbackNotice != null) {
-                    item(key = "next_ep_fallback_notice") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = pad)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(GemioColors.NetflixRed.copy(alpha = 0.16f))
-                                .border(1.dp, GemioColors.NetflixRed.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.Info,
-                                contentDescription = null,
-                                tint = GemioColors.NetflixRedSoft,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = fallbackNotice.orEmpty(),
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "OK",
-                                color = GemioColors.TextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable { fallbackNotice = null }
-                            )
-                        }
-                    }
-                }
-
-                // Saisons (menu déroulant) & Épisodes (liste verticale façon Netflix)
-                if (curDetail.seasons.isNotEmpty()) {
-                    item(key = "seasons_header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = pad),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text(
-                                    text = "Épisodes",
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 20.sp,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = selectedEpisode?.let {
-                                        "${episodes.size} ép. · Sélectionné : ${it.cardCode}"
-                                    } ?: "Saison $selectedSeason",
-                                    color = GemioColors.TextMuted,
-                                    fontSize = 12.sp
-                                )
-                            }
-
-                            if (curDetail.seasons.size > 1) {
-                                Box {
-                                    val activeSeasonObj = curDetail.seasons.firstOrNull { it.seasonNumber == selectedSeason }
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(GemioColors.SurfaceElevated)
-                                            .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(12.dp))
-                                            .clickable { seasonDropdownExpanded = true }
-                                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = "Saison $selectedSeason" + (activeSeasonObj?.let { " (${it.episodeCount} ép.)" } ?: ""),
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Icon(
-                                            imageVector = if (seasonDropdownExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                            contentDescription = "Choisir une saison",
-                                            tint = GemioColors.TextSecondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-
-                                    DropdownMenu(
-                                        expanded = seasonDropdownExpanded,
-                                        onDismissRequest = { seasonDropdownExpanded = false },
-                                        modifier = Modifier.background(GemioColors.SurfaceElevated)
-                                    ) {
-                                        curDetail.seasons.forEach { season ->
-                                            val isCur = season.seasonNumber == selectedSeason
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Text(
-                                                            text = "Saison ${season.seasonNumber}",
-                                                            color = if (isCur) GemioColors.NetflixRedSoft else Color.White,
-                                                            fontWeight = if (isCur) FontWeight.ExtraBold else FontWeight.Medium,
-                                                            fontSize = 14.sp
-                                                        )
-                                                        Spacer(Modifier.width(16.dp))
-                                                        Text(
-                                                            text = "${season.episodeCount} ép.",
-                                                            color = GemioColors.TextMuted,
-                                                            fontSize = 12.sp
-                                                        )
-                                                    }
-                                                },
-                                                onClick = {
-                                                    seasonDropdownExpanded = false
-                                                    if (season.seasonNumber != selectedSeason) {
-                                                        selectedSeason = season.seasonNumber
-                                                        showAllEpisodes = false
-                                                        val key = settings?.tmdbApiKey.orEmpty()
-                                                        seasonLoadJob?.cancel()
-                                                        seasonLoadJob = scope.launch {
-                                                            runCatching {
-                                                                container.tmdbApi.getSeasonEpisodes(key, tmdbId, season.seasonNumber)
-                                                            }.onSuccess { eps ->
-                                                                episodes = eps
-                                                                selectedEpisode = eps.firstOrNull()
-                                                                selectedEpisode?.let { ep ->
-                                                                    runSourceSearch(curDetail, ep.seasonNumber, ep.episodeNumber)
-                                                                }
-                                                            }.onFailure { err ->
-                                                                if (err is CancellationException) throw err
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(top = 14.dp, bottom = if (isTv) 44.dp else 56.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (fallbackNotice != null) {
+                                    item(key = "sources_fallback_notice") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = pad)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(GemioColors.NetflixRed.copy(alpha = 0.16f))
+                                                .border(1.dp, GemioColors.NetflixRed.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Info,
+                                                contentDescription = null,
+                                                tint = GemioColors.NetflixRedSoft,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = fallbackNotice.orEmpty(),
+                                                color = Color.White,
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = "OK",
+                                                color = GemioColors.TextSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.clickable { fallbackNotice = null }
                                             )
                                         }
                                     }
                                 }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0x16FFFFFF))
-                                        .border(1.dp, Color(0x20FFFFFF), RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = "Saison ${curDetail.seasons.first().seasonNumber}",
-                                        color = GemioColors.TextSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                    }
 
-                    val maxCollapsed = 6
-                    val visibleEpisodes = if (showAllEpisodes || episodes.size <= maxCollapsed) {
-                        episodes
-                    } else {
-                        val firstChunk = episodes.take(maxCollapsed)
-                        val activeEp = selectedEpisode
-                        if (activeEp != null && firstChunk.none { it.episodeNumber == activeEp.episodeNumber }) {
-                            firstChunk + activeEp
-                        } else {
-                            firstChunk
-                        }
-                    }
-
-                    items(
-                        items = visibleEpisodes,
-                        key = { ep -> "ep_row_${ep.seasonNumber}_${ep.episodeNumber}" }
-                    ) { ep ->
-                        val isSel = selectedEpisode?.episodeNumber == ep.episodeNumber &&
-                            selectedEpisode?.seasonNumber == ep.seasonNumber
-                        val prog = episodeProgressMap["${ep.seasonNumber}:${ep.episodeNumber}"]
-                        val ratio = if (prog != null && prog.durationMs > 0L) {
-                            (prog.positionMs.toFloat() / prog.durationMs.toFloat()).coerceIn(0.03f, 1f)
-                        } else 0f
-                        val isWatched = ratio >= 0.9f
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = pad)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (isSel) Color(0xFF1D151A) else GemioColors.SurfaceGrouped)
-                                .border(
-                                    width = if (isSel) 1.5.dp else 0.75.dp,
-                                    color = if (isSel) GemioColors.NetflixRed else Color(0x16FFFFFF),
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                                .clickable {
-                                    selectedEpisode = ep
-                                    fallbackNotice = null
-                                    runSourceSearch(curDetail, ep.seasonNumber, ep.episodeNumber)
-                                }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            // Vignette 16:9 façon Netflix
-                            Box(
-                                modifier = Modifier
-                                    .width(126.dp)
-                                    .aspectRatio(16f / 9f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(GemioColors.SurfaceElevated)
-                            ) {
-                                if (!ep.stillUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = ep.stillUrl,
-                                        contentDescription = ep.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Rounded.Movie,
-                                        contentDescription = null,
-                                        tint = Color(0x50FFFFFF),
-                                        modifier = Modifier.align(Alignment.Center).size(24.dp)
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.Center)
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isSel) GemioColors.NetflixRed else Color(0x99000000))
-                                        .border(1.dp, Color(0x4DFFFFFF), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-
-                                if (isWatched) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(5.dp)
-                                            .size(18.dp)
-                                            .clip(CircleShape)
-                                            .background(GemioColors.EmeraldCache),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Check,
-                                            contentDescription = "Vu",
-                                            tint = Color.Black,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
-                                } else if (ratio > 0f) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomCenter)
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 6.dp, vertical = 5.dp)
-                                            .height(3.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0x45FFFFFF))
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxHeight()
-                                                .fillMaxWidth(ratio)
-                                                .background(GemioColors.NetflixRed)
-                                        )
-                                    }
-                                }
-                            }
-
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (ep.absoluteEpisodeNumber != null && ep.absoluteEpisodeNumber != ep.episodeNumber) {
-                                            ep.cardCode
-                                        } else {
-                                            "Épisode ${ep.episodeNumber}"
-                                        },
-                                        color = if (isSel) GemioColors.NetflixRedSoft else GemioColors.TextMuted,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    if (ep.runtimeMinutes != null && ep.runtimeMinutes > 0) {
-                                        Text(
-                                            text = "${ep.runtimeMinutes} min",
-                                            color = GemioColors.TextMuted,
-                                            fontSize = 11.sp
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = ep.name,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (ep.overview.isNotBlank()) {
-                                    Text(
-                                        text = ep.overview,
-                                        color = GemioColors.TextSecondary,
-                                        fontSize = 12.sp,
-                                        lineHeight = 16.sp,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (episodes.size > maxCollapsed) {
-                        item(key = "episodes_toggle_more") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = pad)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0x12FFFFFF))
-                                    .border(BorderStroke(1.dp, Color(0x1CFFFFFF)), RoundedCornerShape(12.dp))
-                                    .clickable { showAllEpisodes = !showAllEpisodes }
-                                    .padding(vertical = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (showAllEpisodes) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = if (showAllEpisodes) "Réduire la liste" else "Afficher les ${episodes.size} épisodes",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // En-tête Sources + Compteurs + Réseau + Filtres + Boutons Secours & Trackers privés
-                item(key = "sources_header") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = pad),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = selectedEpisode?.let { "Sources · ${it.code}" } ?: "Sources",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            searchResult?.networkProfile?.let { net ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Wifi, contentDescription = null, tint = GemioColors.TextSecondary, modifier = Modifier.size(14.dp))
-                                    Text(net.summary, color = GemioColors.TextSecondary, fontSize = 12.sp)
-                                }
-                            }
-                        }
-
-                        searchResult?.let { res ->
-                            val maxCap = com.gemio.app.domain.engine.StreamRanker.maxResultsFor(selectedProviders)
-                            val summaryParts = buildList {
-                                add("${displayedSources.size} affichées (max $maxCap)")
-                                add("Torrentio : ${res.torrentioCount}")
-                                if (res.addonCount > 0) add("Addons : ${res.addonCount}")
-                            }
-                            Text(
-                                text = summaryParts.joinToString("  ·  "),
-                                color = GemioColors.TextMuted,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = pad)
-                            )
-                        }
-
-                        // Filtre multi-sélection par provenance si des addons personnalisés sont présents
-                        val availableProviders = buildList {
-                            add(ProviderFilter.TORRENTIO)
-                            if ((searchResult?.addonCount ?: 0) > 0) {
-                                add(ProviderFilter.STREMIO_ADDON)
-                            }
-                        }
-                        if (availableProviders.size > 1) {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = pad),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                item(key = "provider_all") {
-                                    LiquidGlassChip(
-                                        label = "Toutes sources (15)",
-                                        selected = selectedProviders.isEmpty(),
-                                        onClick = { selectedProviders = emptySet() }
-                                    )
-                                }
-                                items(availableProviders, key = { it.name }) { pf ->
-                                    val isSel = pf in selectedProviders
-                                    LiquidGlassChip(
-                                        label = pf.label,
-                                        selected = isSel,
-                                        onClick = {
-                                            selectedProviders = if (isSel) {
-                                                selectedProviders - pf
-                                            } else {
-                                                selectedProviders + pf
+                                // Résumé réseau + compteurs + filtres
+                                item(key = "sources_controls") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        searchResult?.let { res ->
+                                            val maxCap = StreamRanker.maxResultsFor(selectedProviders)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = pad),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${displayedSources.size} sources (max $maxCap) · Torrentio : ${res.torrentioCount}" +
+                                                        if (res.addonCount > 0) " · Addons : ${res.addonCount}" else "",
+                                                    color = GemioColors.TextMuted,
+                                                    fontSize = 12.sp
+                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Wifi, contentDescription = null, tint = GemioColors.TextMuted, modifier = Modifier.size(13.dp))
+                                                    Text(res.networkProfile.summary, color = GemioColors.TextMuted, fontSize = 11.sp)
+                                                }
                                             }
                                         }
-                                    )
+
+                                        val availableProviders = buildList {
+                                            add(ProviderFilter.TORRENTIO)
+                                            if ((searchResult?.addonCount ?: 0) > 0) {
+                                                add(ProviderFilter.STREMIO_ADDON)
+                                            }
+                                        }
+                                        if (availableProviders.size > 1) {
+                                            LazyRow(
+                                                contentPadding = PaddingValues(horizontal = pad),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                item(key = "provider_all") {
+                                                    LiquidGlassChip(
+                                                        label = "Toutes sources (15)",
+                                                        selected = selectedProviders.isEmpty(),
+                                                        onClick = { selectedProviders = emptySet() }
+                                                    )
+                                                }
+                                                items(availableProviders, key = { it.name }) { pf ->
+                                                    val isSel = pf in selectedProviders
+                                                    LiquidGlassChip(
+                                                        label = pf.label,
+                                                        selected = isSel,
+                                                        onClick = {
+                                                            selectedProviders = if (isSel) {
+                                                                selectedProviders - pf
+                                                            } else {
+                                                                selectedProviders + pf
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = pad),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            items(StreamFilterMode.entries, key = { it.name }) { mode ->
+                                                LiquidGlassChip(
+                                                    label = mode.label,
+                                                    selected = filterMode == mode,
+                                                    onClick = { filterMode = mode }
+                                                )
+                                            }
+                                        }
+
+                                        if (lastResolvedPlayback != null) {
+                                            LiquidGlassButton(
+                                                onClick = { fallbackDialogPlayback = lastResolvedPlayback },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = pad)
+                                            ) {
+                                                Icon(Icons.Rounded.Build, contentDescription = null, tint = GemioColors.AmberWarn, modifier = Modifier.size(18.dp))
+                                                Text(
+                                                    "Ça ne marche pas ? Essayer une autre app (VLC, Nova…)",
+                                                    color = Color.White,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                        }
+
+                                        if (playbackError != null) {
+                                            ContentSurfaceCard(
+                                                borderColor = GemioColors.RoseDanger.copy(alpha = 0.5f),
+                                                contentPadding = PaddingValues(13.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = pad)
+                                            ) {
+                                                Text(playbackError.orEmpty(), color = GemioColors.RoseDanger, fontSize = 13.sp)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Liste des sources
+                                if (searchingSources) {
+                                    item(key = "sources_loading") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 48.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                CircularProgressIndicator(color = GemioColors.NetflixRed, strokeWidth = 3.dp)
+                                                Text(
+                                                    "Recherche des sources & vérification du cache…",
+                                                    color = GemioColors.TextSecondary,
+                                                    fontSize = 13.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else if (displayedSources.isEmpty()) {
+                                    item(key = "sources_empty") {
+                                        ContentSurfaceCard(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = pad)
+                                        ) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                Text("Aucune source pour ce filtre", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Color.White)
+                                                Text(
+                                                    "Essayez « Tout afficher » (certains titres ne précisent pas la langue dans le nom de fichier).",
+                                                    color = GemioColors.TextSecondary,
+                                                    fontSize = 13.sp,
+                                                    lineHeight = 19.sp
+                                                )
+                                                LiquidGlassButton(onClick = { filterMode = StreamFilterMode.SHOW_EVERYTHING }) {
+                                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                                    Text("Tout afficher", color = Color.White, fontSize = 13.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    items(displayedSources, key = { it.id }) { source ->
+                                        StreamSourceCard(
+                                            source = source,
+                                            isResolving = resolvingSourceId == source.id,
+                                            onPlay = { resolveAndPlay(source) },
+                                            modifier = Modifier.padding(horizontal = pad),
+                                            onDownloadOffline = if (source.canDownloadOffline) {
+                                                { resolveAndDownload(source) }
+                                            } else null
+                                        )
+                                    }
                                 }
                             }
                         }
-
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = pad),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(StreamFilterMode.entries, key = { it.name }) { mode ->
-                                LiquidGlassChip(
-                                    label = mode.label,
-                                    selected = filterMode == mode,
-                                    onClick = { filterMode = mode }
-                                )
-                            }
-                        }
-
-                        if (lastResolvedPlayback != null) {
-                            LiquidGlassButton(
-                                onClick = { fallbackDialogPlayback = lastResolvedPlayback },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = pad)
-                            ) {
-                                Icon(Icons.Rounded.Build, contentDescription = null, tint = GemioColors.AmberWarn, modifier = Modifier.size(18.dp))
-                                Text(
-                                    "Ça ne marche pas ? Essayer une autre application (VLC, Nova…)",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-
-                        if (playbackError != null) {
-                            ContentSurfaceCard(
-                                borderColor = GemioColors.RoseDanger.copy(alpha = 0.5f),
-                                contentPadding = PaddingValues(13.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = pad)
-                            ) {
-                                Text(playbackError.orEmpty(), color = GemioColors.RoseDanger, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                }
-
-                // Liste des sources
-                if (searchingSources) {
-                    item(key = "sources_loading") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 32.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
-                                Text("Recherche sur Torrentio & vérification du cache TorBox / AllDebrid…", color = GemioColors.TextSecondary, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                } else if (displayedSources.isEmpty()) {
-                    item(key = "sources_empty") {
-                        ContentSurfaceCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = pad)
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Aucune source pour ce filtre", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Color.White)
-                                Text(
-                                    "Essayez « Tout afficher » (certains vieux films ne précisent pas la langue dans le titre).",
-                                    color = GemioColors.TextSecondary,
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.sp
-                                )
-                                LiquidGlassButton(onClick = { filterMode = StreamFilterMode.SHOW_EVERYTHING }) {
-                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
-                                    Text("Tout afficher", color = Color.White, fontSize = 13.sp)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    items(displayedSources, key = { it.id }) { source ->
-                        StreamSourceCard(
-                            source = source,
-                            isResolving = resolvingSourceId == source.id,
-                            onPlay = { resolveAndPlay(source) },
-                            modifier = Modifier.padding(horizontal = pad),
-                            onDownloadOffline = if (source.canDownloadOffline) {
-                                { resolveAndDownload(source) }
-                            } else null
-                        )
                     }
                 }
             }

@@ -4,7 +4,6 @@ import {
   Bookmark,
   Check,
   ChevronDown,
-  ChevronUp,
   ExternalLink,
   Film,
   Info,
@@ -104,9 +103,16 @@ export function DetailScreen({
     initialSeason ?? latestShowProgress?.season ?? 1,
   );
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
+  const [loadingEpisodes, setLoadingEpisodes] = useState(false);
   const [selectedEpisode, setSelectedEpisode] = useState<number>(
     initialEpisode ?? latestShowProgress?.episode ?? 1,
   );
+
+  // Vue 2 dédiée « Sources » : ne s'ouvre qu'au clic sur un épisode ou sur « Voir les sources » d'un film
+  const [showSourcesPage, setShowSourcesPage] = useState<boolean>(
+    () => Boolean(externalNotice) || demoMode,
+  );
+  const [seasonMenuOpen, setSeasonMenuOpen] = useState(false);
 
   const [filterMode, setFilterMode] = useState<StreamFilterMode>('ALL_ELIGIBLE');
   const [sourceResult, setSourceResult] = useState<SourceSearchResult | null>(null);
@@ -117,19 +123,18 @@ export function DetailScreen({
   const [lastResolved, setLastResolved] = useState<ResolvedPlayback | null>(
     demoMode ? DEMO_PLAYBACK : null,
   );
-  const [seasonMenuOpen, setSeasonMenuOpen] = useState(false);
-  const [showAllMobileEpisodes, setShowAllMobileEpisodes] = useState(false);
 
-  // Garde de version pour éviter les race conditions lors d'un changement rapide d'épisode
   const fetchSeqRef = useRef(0);
   const initialSelectionAppliedRef = useRef(false);
-  const sourcesSectionRef = useRef<HTMLElement | null>(null);
 
-  // Synchronise la sélection si le lecteur demande de basculer sur l'épisode suivant
+  // Si on revient du lecteur après un fallback « Épisode suivant », ouvre directement la page Sources de l'épisode suivant
   useEffect(() => {
     if (initialSeason != null) setSelectedSeason(initialSeason);
     if (initialEpisode != null) setSelectedEpisode(initialEpisode);
-  }, [initialSeason, initialEpisode]);
+    if (externalNotice) {
+      setShowSourcesPage(true);
+    }
+  }, [externalNotice, initialEpisode, initialSeason]);
 
   // Chargement fiche TMDB
   useEffect(() => {
@@ -187,6 +192,7 @@ export function DetailScreen({
     if (demoMode || !detail || detail.item.mediaType === 'MOVIE') return;
     if (!settings.tmdbApiKey.trim()) return;
     const controller = new AbortController();
+    setLoadingEpisodes(true);
 
     void getSeasonEpisodes(
       settings.tmdbApiKey,
@@ -203,60 +209,85 @@ export function DetailScreen({
       })
       .catch(() => {
         if (!controller.signal.aborted) setEpisodes([]);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingEpisodes(false);
       });
 
     return () => controller.abort();
   }, [demoMode, detail, selectedSeason, settings.tmdbApiKey]);
 
-  // Recherche des sources avec garde anti-race-condition
-  const fetchSources = useCallback(async () => {
-    if (!detail) return;
-    if (demoMode) {
-      setSourceResult({
-        allRawSources: DEMO_SOURCES,
-        rankedSources: DEMO_SOURCES,
-        networkProfile: {
-          label: 'Fibre / Wi-Fi rapide',
-          estimatedMbps: 50,
-          recommendedMaxRes: 2160,
-          recommendedMaxBitrateMbps: 30,
-        },
-        debridProvider: activeDebrid,
-        torrentioCount: DEMO_SOURCES.length,
-        addonCount: 0,
-      });
-      return;
-    }
+  // Recherche des sources UNIQUEMENT lorsque la vue Sources est ouverte
+  const fetchSources = useCallback(
+    async (seasonOverride?: number | null, episodeOverride?: number | null) => {
+      if (!detail) return;
+      if (demoMode) {
+        setSourceResult({
+          allRawSources: DEMO_SOURCES,
+          rankedSources: DEMO_SOURCES,
+          networkProfile: {
+            label: 'Fibre / Wi-Fi rapide',
+            estimatedMbps: 50,
+            recommendedMaxRes: 2160,
+            recommendedMaxBitrateMbps: 30,
+          },
+          debridProvider: activeDebrid,
+          torrentioCount: DEMO_SOURCES.length,
+          addonCount: 0,
+        });
+        return;
+      }
 
-    const seq = ++fetchSeqRef.current;
-    setLoadingSources(true);
-    setErrorBanner(null);
-    try {
-      const res = await searchAllSources({
-        detail,
-        settings,
-        addons,
-        season: detail.item.mediaType === 'MOVIE' ? null : selectedSeason,
-        episode: detail.item.mediaType === 'MOVIE' ? null : selectedEpisode,
-        filterMode,
-      });
-      if (seq !== fetchSeqRef.current) return;
-      setSourceResult(res);
-    } catch (err) {
-      if (seq !== fetchSeqRef.current) return;
-      setErrorBanner(err instanceof Error ? err.message : 'Erreur recherche sources');
-    } finally {
-      if (seq === fetchSeqRef.current) setLoadingSources(false);
-    }
-  }, [activeDebrid, addons, demoMode, detail, filterMode, selectedEpisode, selectedSeason, settings]);
+      const seq = ++fetchSeqRef.current;
+      setLoadingSources(true);
+      setErrorBanner(null);
+      setSourceResult(null);
+      setLastResolved(null);
+      const effectiveSeason =
+        detail.item.mediaType === 'MOVIE' ? null : (seasonOverride ?? selectedSeason);
+      const effectiveEpisode =
+        detail.item.mediaType === 'MOVIE' ? null : (episodeOverride ?? selectedEpisode);
 
-  // Relance la recherche lors d'un changement d'épisode/saison
+      try {
+        const res = await searchAllSources({
+          detail,
+          settings,
+          addons,
+          season: effectiveSeason,
+          episode: effectiveEpisode,
+          filterMode,
+        });
+        if (seq !== fetchSeqRef.current) return;
+        setSourceResult(res);
+      } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
+        setErrorBanner(err instanceof Error ? err.message : 'Erreur recherche sources');
+      } finally {
+        if (seq === fetchSeqRef.current) setLoadingSources(false);
+      }
+    },
+    [activeDebrid, addons, demoMode, detail, filterMode, selectedEpisode, selectedSeason, settings],
+  );
+
+  // Déclenche la recherche dès qu'on ouvre la page Sources (ou qu'un fallback change d'épisode)
   useEffect(() => {
-    if (!detail) return;
-    if (!demoMode) setLastResolved(null);
+    if (!showSourcesPage || !detail) return;
     void fetchSources();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail, selectedSeason, selectedEpisode]);
+  }, [showSourcesPage, detail, selectedSeason, selectedEpisode]);
+
+  const openSourcesForEpisode = (epNum: number) => {
+    setSelectedEpisode(epNum);
+    onClearExternalNotice?.();
+    setShowSourcesPage(true);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  const openSourcesForMovie = () => {
+    onClearExternalNotice?.();
+    setShowSourcesPage(true);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
 
   // Re-classement local instantané au changement de filtre
   const displayedSources = useMemo(() => {
@@ -269,8 +300,6 @@ export function DetailScreen({
       filterMode,
     );
   }, [detail, filterMode, settings, sourceResult]);
-
-  const bestSource = displayedSources[0] ?? null;
 
   // Progression par épisode pour les vignettes
   const episodeProgressMap = useMemo(() => {
@@ -292,9 +321,10 @@ export function DetailScreen({
     if (!detail) return;
     const season = detail.item.mediaType === 'MOVIE' ? null : selectedSeason;
     const episode = detail.item.mediaType === 'MOVIE' ? null : selectedEpisode;
+    const activeEpObj = episodes.find((e) => e.episodeNumber === selectedEpisode);
     const subtitle =
       season != null && episode != null
-        ? `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')} · ${source.resolutionLabel}`
+        ? `${activeEpObj ? formatEpisodeCode(activeEpObj) : `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`} · ${source.resolutionLabel}`
         : `${source.resolutionLabel} · ${source.formattedSize}`;
 
     if (demoMode) {
@@ -374,132 +404,68 @@ export function DetailScreen({
   const epTag = isSeries
     ? `S${String(selectedSeason).padStart(2, '0')}E${String(selectedEpisode).padStart(2, '0')}`
     : null;
+  const activeEpisodeObj = useMemo(
+    () => episodes.find((e) => e.episodeNumber === selectedEpisode) ?? null,
+    [episodes, selectedEpisode],
+  );
 
-  return (
-    <div className="min-h-dvh pb-16 md:pb-16">
-      <div className="mx-auto max-w-[1280px]">
-        {/* Backdrop immersif */}
-        <div className="relative h-[280px] sm:h-[340px] md:h-[400px] md:mx-8 md:mt-5 md:rounded-[26px] overflow-hidden bg-[#121214] md:ring-1 md:ring-white/10">
-          {backdrop && (
-            <img
-              src={backdrop}
-              alt={currentItem.title}
-              className="h-full w-full object-cover object-center"
-            />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-t from-black via-black/45 to-black/25" />
+  // =========================================================================
+  // VUE 2 : PAGE DÉDIÉE « SOURCES » (s'ouvre uniquement au clic sur un épisode ou un film)
+  // =========================================================================
+  if (showSourcesPage && detail) {
+    return (
+      <div className="min-h-dvh pb-20">
+        {/* En-tête fixe propre de la page Sources */}
+        <div className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#0b0b0e]/95 backdrop-blur-xl">
+          <div className="safe-top mx-auto flex max-w-4xl items-center justify-between gap-3 px-4 py-3 md:px-8">
+            <div className="flex min-w-0 items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  if (demoMode) {
+                    onBack();
+                  } else {
+                    setShowSourcesPage(false);
+                    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+                  }
+                }}
+                aria-label={isSeries ? 'Retour aux épisodes' : 'Retour à la fiche'}
+                className="fluid-press inline-flex h-10 items-center gap-1.5 rounded-full bg-white/10 px-3.5 text-[0.82rem] font-semibold text-white hover:bg-white/18"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                <span>{isSeries ? 'Épisodes' : 'Fiche'}</span>
+              </button>
 
-          <div className="safe-top absolute inset-x-4 top-3 z-20 flex items-center justify-between md:inset-x-6 md:top-5">
+              <div className="min-w-0">
+                <h1 className="truncate text-[1rem] sm:text-[1.1rem] font-extrabold text-white">
+                  {currentItem.title}
+                </h1>
+                <div className="truncate text-[0.76rem] text-white/60">
+                  {isSeries
+                    ? activeEpisodeObj
+                      ? `${formatEpisodeCode(activeEpisodeObj)} · ${activeEpisodeObj.name}`
+                      : `${epTag}`
+                    : ['Sources disponibles', currentItem.releaseYear].filter(Boolean).join(' · ')}
+                </div>
+              </div>
+            </div>
+
             <button
               type="button"
-              onClick={onBack}
-              aria-label="Retour"
-              className="fluid-press ios26-glass-clear inline-flex h-10 w-10 sm:w-auto items-center justify-center gap-1.5 rounded-full sm:px-4 text-[0.84rem] font-semibold text-white"
+              onClick={() => void fetchSources()}
+              disabled={loadingSources}
+              aria-label="Actualiser les sources"
+              className="fluid-press flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/16 disabled:opacity-50"
             >
-              <ArrowLeft className="h-4.5 w-4.5" />
-              <span className="hidden sm:inline">Retour</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onToggleFavorite(currentItem)}
-              aria-label={isFavorite ? 'Retirer de ma liste' : 'Ajouter à ma liste'}
-              className="fluid-press ios26-glass-clear flex h-10 w-10 items-center justify-center rounded-full text-white"
-            >
-              {isFavorite ? (
-                <Check className="h-5 w-5 text-[#30d158]" />
-              ) : (
-                <Bookmark className="h-5 w-5" />
-              )}
+              <RefreshCw className={`h-4 w-4 ${loadingSources ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
 
-        {/* En-tête fiche + Bouton principal Lire */}
-        <div className="-mt-20 sm:-mt-24 relative z-10 px-4 md:px-8">
-          <div className="flex flex-col sm:flex-row sm:items-end gap-4 sm:gap-6">
-            {poster && (
-              <img
-                src={poster}
-                alt={currentItem.title}
-                className="h-36 w-24 sm:h-48 sm:w-32 shrink-0 rounded-[18px] object-cover ring-1 ring-white/15 shadow-2xl"
-              />
-            )}
-
-            <div className="min-w-0 flex-1 pb-1">
-              <div className="flex flex-wrap items-center gap-2 text-[0.76rem] font-semibold text-white/75">
-                <span className="rounded-full bg-white/14 px-2.5 py-0.5 backdrop-blur-md">
-                  {mediaTypeLabel(currentItem.mediaType)}
-                </span>
-                {currentItem.releaseYear && <span>{currentItem.releaseYear}</span>}
-                {detail?.runtimeMinutes && <span>{detail.runtimeMinutes} min</span>}
-                {currentItem.voteAverage > 0 && (
-                  <span className="inline-flex items-center gap-1 text-white">
-                    <Star className="h-3 w-3 fill-[#ffd60a] text-[#ffd60a]" />
-                    {currentItem.voteAverage.toFixed(1)}
-                  </span>
-                )}
-              </div>
-
-              <h1 className="type-display mt-1.5 text-white">{currentItem.title}</h1>
-              {detail?.genres && detail.genres.length > 0 && (
-                <div className="mt-1 text-[0.8rem] text-white/55">{detail.genres.join(' · ')}</div>
-              )}
-
-              {/* Action principale Lire (meilleure source) */}
-              <div className="mt-4 flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  disabled={!bestSource || resolvingId !== null || loadingSources}
-                  onClick={() => {
-                    if (bestSource) void executePlay(bestSource);
-                  }}
-                  className="fluid-press inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-[0.9rem] font-bold text-black hover:bg-white/92 disabled:opacity-45"
-                >
-                  {resolvingId && bestSource && resolvingId === bestSource.id ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Play className="h-4 w-4 fill-current" />
-                  )}
-                  <span>
-                    {loadingSources
-                      ? 'Recherche des sources…'
-                      : bestSource
-                        ? `Lire${epTag ? ` ${epTag}` : ''} · ${bestSource.resolutionLabel}`
-                        : 'Aucune source'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onToggleFavorite(currentItem)}
-                  className="fluid-press ios26-glass-clear inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-[0.86rem] font-semibold text-white"
-                >
-                  {isFavorite ? (
-                    <>
-                      <Check className="h-4 w-4 text-[#30d158]" />
-                      Dans ma liste
-                    </>
-                  ) : (
-                    <>
-                      <Bookmark className="h-4 w-4" />
-                      Ma liste
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {currentItem.overview && (
-            <p className="mt-5 max-w-4xl text-[0.92rem] leading-relaxed text-white/75">
-              {currentItem.overview}
-            </p>
-          )}
-
-          {/* Notification contextuelle (ex. retour depuis Épisode suivant si même fournisseur indisponible) */}
+        <div className="mx-auto max-w-4xl space-y-5 px-4 pt-5 md:px-8">
+          {/* Notification contextuelle (retour depuis « Épisode suivant » si même fournisseur indisponible) */}
           {externalNotice && (
-            <div className="mt-5 flex items-start justify-between gap-3 rounded-2xl bg-[#E50914]/15 border border-[#E50914]/35 px-4 py-3 text-[0.84rem] text-white/90">
+            <div className="flex items-start justify-between gap-3 rounded-2xl bg-[#E50914]/15 border border-[#E50914]/35 px-4 py-3 text-[0.84rem] text-white/90">
               <div className="flex items-start gap-2.5">
                 <Info className="h-4.5 w-4.5 shrink-0 text-[#ff4d57] mt-0.5" />
                 <span>{externalNotice}</span>
@@ -516,16 +482,14 @@ export function DetailScreen({
             </div>
           )}
 
-          {/* Bannière d’erreur */}
           {errorBanner && (
-            <div className="mt-5 rounded-2xl bg-[#ff453a]/15 border border-[#ff453a]/30 px-4 py-3 text-[0.84rem] text-[#ff938c]">
+            <div className="rounded-2xl bg-[#ff453a]/15 border border-[#ff453a]/30 px-4 py-3 text-[0.84rem] text-[#ff938c]">
               {errorBanner}
             </div>
           )}
 
-          {/* Bouton persistant « Changer de lecteur » */}
-          {lastResolved && detail && (
-            <div className="mt-5 rounded-2xl ios26-glass-regular p-3.5 flex flex-wrap items-center justify-between gap-3">
+          {lastResolved && (
+            <div className="rounded-2xl ios26-glass-regular p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[0.84rem] font-bold text-white">
                   Lien {debridLabel} prêt · Changer de lecteur
@@ -552,287 +516,16 @@ export function DetailScreen({
             </div>
           )}
 
-          {/* Layout moderne façon Netflix : sur Desktop 2 colonnes (Épisodes vertical à gauche, Sources à droite) */}
-          <div
-            className={
-              detail && detail.item.mediaType !== 'MOVIE' && detail.seasons.length > 0
-                ? 'mt-8 grid gap-8 lg:grid-cols-[1.08fr_1fr] lg:items-start'
-                : 'mt-8'
-            }
-          >
-            {/* Sélecteur Saisons (menu déroulant) + Liste verticale d'épisodes façon Netflix */}
-            {detail && detail.item.mediaType !== 'MOVIE' && detail.seasons.length > 0 && (
-              <section className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="type-section text-white">Épisodes</h2>
-                    <p className="mt-0.5 text-[0.76rem] text-white/55">
-                      {episodes.length > 0
-                        ? `${episodes.length} épisode${episodes.length > 1 ? 's' : ''} · Sélectionné : ${epTag}`
-                        : `Saison ${selectedSeason}`}
-                    </p>
-                  </div>
-
-                  {/* Sélecteur déroulant de Saison façon Netflix */}
-                  {detail.seasons.length > 1 ? (
-                    <div className="relative">
-                      <button
-                        type="button"
-                        onClick={() => setSeasonMenuOpen((v) => !v)}
-                        aria-haspopup="listbox"
-                        aria-expanded={seasonMenuOpen}
-                        className="fluid-press inline-flex items-center gap-2 rounded-xl bg-[#1b1b24] border border-white/16 px-4 py-2 text-[0.84rem] font-bold text-white hover:border-white/30"
-                      >
-                        <span>
-                          Saison {selectedSeason}
-                          {(() => {
-                            const cur = detail.seasons.find(
-                              (s) => s.seasonNumber === selectedSeason,
-                            );
-                            return cur ? ` (${cur.episodeCount} ép.)` : '';
-                          })()}
-                        </span>
-                        <ChevronDown
-                          className={`h-4 w-4 text-white/70 transition-transform ${
-                            seasonMenuOpen ? 'rotate-180' : ''
-                          }`}
-                        />
-                      </button>
-
-                      {seasonMenuOpen && (
-                        <>
-                          <div
-                            className="fixed inset-0 z-20"
-                            onClick={() => setSeasonMenuOpen(false)}
-                          />
-                          <div
-                            role="listbox"
-                            className="absolute right-0 top-full z-30 mt-2 max-h-72 w-56 overflow-y-auto rounded-2xl bg-[#181820] border border-white/16 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.85)]"
-                          >
-                            {detail.seasons.map((s) => {
-                              const activeSeason = s.seasonNumber === selectedSeason;
-                              return (
-                                <button
-                                  key={s.seasonNumber}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={activeSeason}
-                                  onClick={() => {
-                                    setSelectedSeason(s.seasonNumber);
-                                    setSelectedEpisode(1);
-                                    setShowAllMobileEpisodes(false);
-                                    setSeasonMenuOpen(false);
-                                  }}
-                                  className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[0.84rem] transition-colors ${
-                                    activeSeason
-                                      ? 'bg-[#E50914] font-bold text-white'
-                                      : 'text-white/80 hover:bg-white/10 hover:text-white'
-                                  }`}
-                                >
-                                  <span>Saison {s.seasonNumber}</span>
-                                  <span
-                                    className={`text-[0.72rem] ${
-                                      activeSeason ? 'text-white/90' : 'text-white/45'
-                                    }`}
-                                  >
-                                    {s.episodeCount} ép.
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  ) : (
-                    <span className="rounded-xl bg-white/[0.08] border border-white/12 px-3.5 py-1.5 text-[0.8rem] font-semibold text-white/85">
-                      Saison {detail.seasons[0].seasonNumber}
-                    </span>
-                  )}
-                </div>
-
-                {/* Liste verticale d'épisodes avec vignette 16:9, progression, durée et synopsis */}
-                {episodes.length > 0 && (
-                  <div className="space-y-2 lg:max-h-[680px] lg:overflow-y-auto lg:pr-1.5">
-                    {(() => {
-                      const limitMobile = 6;
-                      const isLongList = episodes.length > limitMobile;
-                      return episodes.map((ep, idx) => {
-                        const still = tmdbStill(ep.stillPath);
-                        const epProg = episodeProgressMap.get(
-                          `${ep.seasonNumber}:${ep.episodeNumber}`,
-                        );
-                        const epRatio =
-                          epProg && epProg.durationSec > 0
-                            ? Math.max(0.03, Math.min(1, epProg.positionSec / epProg.durationSec))
-                            : 0;
-                        const isWatched = epRatio >= 0.9;
-                        const active = selectedEpisode === ep.episodeNumber;
-                        const hiddenOnMobile =
-                          isLongList && !showAllMobileEpisodes && !active && idx >= limitMobile;
-
-                        return (
-                          <button
-                            key={ep.episodeNumber}
-                            type="button"
-                            onClick={() => {
-                              setSelectedEpisode(ep.episodeNumber);
-                              onClearExternalNotice?.();
-                            }}
-                            className={`fluid-press group relative w-full items-center gap-3.5 rounded-2xl border p-2.5 sm:p-3 text-left transition-all ${
-                              hiddenOnMobile ? 'hidden lg:flex' : 'flex'
-                            } ${
-                              active
-                                ? 'border-[#E50914]/75 bg-[#1b151a] shadow-[0_10px_28px_rgba(229,9,20,0.14)]'
-                                : 'border-white/[0.07] bg-[#14141a] hover:border-white/20 hover:bg-[#1a1a22]'
-                            }`}
-                          >
-                            {/* Barre d'accent rouge Netflix sur l'épisode actif */}
-                            {active && (
-                              <span className="absolute left-0 top-3 bottom-3 w-1 rounded-r-full bg-[#E50914]" />
-                            )}
-
-                            {/* Numéro d'épisode discret sur écran >= sm */}
-                            <span
-                              className={`hidden sm:flex w-7 shrink-0 items-center justify-center text-[1rem] font-extrabold tabular-nums ${
-                                active ? 'text-[#ff4d57]' : 'text-white/40 group-hover:text-white/75'
-                              }`}
-                            >
-                              {ep.episodeNumber}
-                            </span>
-
-                            {/* Vignette 16:9 */}
-                            <div className="relative aspect-video w-[124px] sm:w-[146px] shrink-0 overflow-hidden rounded-xl bg-[#24242c] ring-1 ring-white/10">
-                              {still ? (
-                                <img
-                                  src={still}
-                                  alt={ep.name}
-                                  loading="lazy"
-                                  className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
-                                />
-                              ) : (
-                                <div className="flex h-full w-full items-center justify-center">
-                                  <Film className="h-5 w-5 text-white/30" />
-                                </div>
-                              )}
-                              <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-
-                              <div
-                                className={`absolute inset-0 flex items-center justify-center transition-opacity ${
-                                  active
-                                    ? 'opacity-100'
-                                    : 'opacity-0 group-hover:opacity-100'
-                                }`}
-                              >
-                                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-white ring-1 ring-white/35 backdrop-blur-sm">
-                                  <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
-                                </span>
-                              </div>
-
-                              {ep.absoluteEpisodeNumber != null &&
-                                ep.absoluteEpisodeNumber !== ep.episodeNumber && (
-                                  <span className="absolute left-1.5 top-1.5 rounded bg-black/80 px-1.5 py-0.5 text-[0.62rem] font-bold text-white/90">
-                                    Ép. {ep.absoluteEpisodeNumber}
-                                  </span>
-                                )}
-
-                              {isWatched && (
-                                <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#2ecc71] text-black shadow">
-                                  <Check className="h-3 w-3 stroke-[3]" />
-                                </span>
-                              )}
-
-                              {epRatio > 0 && !isWatched && (
-                                <div className="absolute inset-x-1.5 bottom-1.5 h-1 overflow-hidden rounded-full bg-white/25">
-                                  <div
-                                    className="h-full rounded-full bg-[#E50914]"
-                                    style={{ width: `${Math.round(epRatio * 100)}%` }}
-                                  />
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Titre, durée et résumé */}
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0 truncate text-[0.88rem] font-bold text-white">
-                                  <span className="sm:hidden text-white/55 mr-1.5">
-                                    {ep.absoluteEpisodeNumber != null &&
-                                    ep.absoluteEpisodeNumber !== ep.episodeNumber
-                                      ? formatEpisodeCode(ep)
-                                      : `${ep.episodeNumber}.`}
-                                  </span>
-                                  {ep.name}
-                                </div>
-                                {ep.runtimeMinutes && (
-                                  <span className="shrink-0 text-[0.72rem] font-medium text-white/50">
-                                    {ep.runtimeMinutes} min
-                                  </span>
-                                )}
-                              </div>
-                              {ep.overview && (
-                                <p className="line-clamp-2 text-[0.76rem] leading-snug text-white/58">
-                                  {ep.overview}
-                                </p>
-                              )}
-                            </div>
-                          </button>
-                        );
-                      });
-                    })()}
-
-                    {episodes.length > 6 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllMobileEpisodes((v) => !v)}
-                        className="fluid-press lg:hidden flex w-full items-center justify-center gap-1.5 rounded-xl bg-white/[0.06] border border-white/10 py-2.5 text-[0.8rem] font-semibold text-white/85 hover:bg-white/12"
-                      >
-                        {showAllMobileEpisodes ? (
-                          <>
-                            <ChevronUp className="h-4 w-4" />
-                            <span>Réduire la liste</span>
-                          </>
-                        ) : (
-                          <>
-                            <ChevronDown className="h-4 w-4" />
-                            <span>Afficher les {episodes.length} épisodes</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </section>
+          {/* Compteurs + Filtres */}
+          <div>
+            {sourceResult && (
+              <p className="text-[0.76rem] text-white/55">
+                {displayedSources.length} affichées (max {MAX_DISPLAYED_SOURCES}) · Débrideur :{' '}
+                {debridLabel} · Torrentio : {sourceResult.torrentioCount}
+                {sourceResult.addonCount > 0 ? ` · Addons : ${sourceResult.addonCount}` : ''}
+              </p>
             )}
 
-            {/* Section Sources */}
-            <section ref={sourcesSectionRef} className="min-w-0">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="type-section text-white">
-                  Sources disponibles{epTag ? ` · ${epTag}` : ''}
-                </h2>
-                {sourceResult && (
-                  <p className="mt-0.5 text-[0.76rem] text-white/55">
-                    {displayedSources.length} affichées (max {MAX_DISPLAYED_SOURCES}) · Débrideur :{' '}
-                    {debridLabel} · Torrentio : {sourceResult.torrentioCount}
-                    {sourceResult.addonCount > 0 ? ` · Addons : ${sourceResult.addonCount}` : ''}
-                  </p>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void fetchSources()}
-                disabled={loadingSources}
-                aria-label="Recharger les sources"
-                className="fluid-press flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/16 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-4 w-4 ${loadingSources ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
-
-            {/* Filtres audio / sous-titres / cache */}
             <div className="no-scrollbar mt-3 flex gap-2 overflow-x-auto pb-1">
               {(
                 [
@@ -849,46 +542,385 @@ export function DetailScreen({
                   onClick={() => setFilterMode(mode)}
                   className={`fluid-press shrink-0 rounded-full px-3.5 py-1.5 text-[0.76rem] font-semibold border transition-colors ${
                     filterMode === mode
-                      ? 'border-[#0a84ff]/80 bg-[#0a84ff]/20 text-[#64d2ff]'
-                      : 'border-white/10 bg-white/[0.04] text-white/65 hover:bg-white/[0.08]'
+                      ? 'border-[#E50914] bg-[#E50914] text-white'
+                      : 'border-white/12 bg-white/[0.05] text-white/75 hover:bg-white/[0.12]'
                   }`}
                 >
                   {label}
                 </button>
               ))}
             </div>
+          </div>
 
-            {/* Liste des sources */}
-            <div className="mt-4 space-y-2.5">
-              {loadingDetail || loadingSources ? (
-                <div className="space-y-2.5">
-                  <div className="flex items-center gap-2 text-[0.82rem] text-white/55 pb-1">
-                    <Loader2 className="h-4 w-4 animate-spin text-[#0a84ff]" />
-                    Analyse des sources et du débrideur ({debridLabel})…
-                  </div>
-                  {Array.from({ length: 4 }).map((_, i) => (
-                    <div key={i} className="skeleton-box h-[112px] w-full rounded-[18px]" />
-                  ))}
+          {/* Liste des sources */}
+          <div className="space-y-2.5">
+            {loadingSources ? (
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2 text-[0.82rem] text-white/60 pb-1">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#E50914]" />
+                  Recherche des sources &amp; vérification du cache ({debridLabel})…
                 </div>
-              ) : displayedSources.length === 0 ? (
-                <div className="ios26-surface-card rounded-3xl p-6 text-center text-[0.88rem] text-white/60">
-                  Aucune source ne correspond aux filtres sélectionnés. Essayez « Tout afficher ».
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <div key={i} className="skeleton-box h-[112px] w-full rounded-[18px]" />
+                ))}
+              </div>
+            ) : displayedSources.length === 0 ? (
+              <div className="ios26-surface-card rounded-3xl p-6 text-center space-y-3">
+                <div className="text-[0.9rem] font-semibold text-white">
+                  Aucune source ne correspond aux filtres sélectionnés.
+                </div>
+                <p className="text-[0.8rem] text-white/55">
+                  Essayez « Tout afficher » pour voir toutes les pistes disponibles.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setFilterMode('SHOW_EVERYTHING')}
+                  className="fluid-press rounded-full bg-white/12 px-4 py-2 text-[0.8rem] font-semibold text-white hover:bg-white/20"
+                >
+                  Tout afficher
+                </button>
+              </div>
+            ) : (
+              displayedSources.map((src) => (
+                <StreamSourceCard
+                  key={src.id}
+                  source={src}
+                  busy={resolvingId === src.id}
+                  debridLabel={debridLabel}
+                  onPlay={() => void executePlay(src)}
+                  onDownload={src.canDownloadOffline ? () => void handleDownload(src) : undefined}
+                />
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VUE 1 : FICHE NETFLIX PURE (Titre, Image, Description, Épisodes — sans sources)
+  // =========================================================================
+  return (
+    <div className="min-h-dvh pb-20">
+      <div className="mx-auto max-w-[1160px]">
+        {/* Backdrop cinéma */}
+        <div className="relative h-[260px] sm:h-[340px] md:h-[420px] md:mx-8 md:mt-5 md:rounded-[24px] overflow-hidden bg-[#101015] md:ring-1 md:ring-white/10">
+          {backdrop && (
+            <img
+              src={backdrop}
+              alt={currentItem.title}
+              className="h-full w-full object-cover object-center"
+            />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0b0b0e] via-[#0b0b0e]/45 to-[#0b0b0e]/30" />
+
+          <div className="safe-top absolute inset-x-4 top-3 z-20 flex items-center justify-between md:inset-x-6 md:top-5">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Retour"
+              className="fluid-press inline-flex h-10 w-10 sm:w-auto items-center justify-center gap-1.5 rounded-full bg-black/65 border border-white/15 backdrop-blur-md sm:px-4 text-[0.84rem] font-semibold text-white hover:bg-black/85"
+            >
+              <ArrowLeft className="h-4.5 w-4.5" />
+              <span className="hidden sm:inline">Retour</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleFavorite(currentItem)}
+              aria-label={isFavorite ? 'Retirer de ma liste' : 'Ajouter à ma liste'}
+              className="fluid-press flex h-10 w-10 items-center justify-center rounded-full bg-black/65 border border-white/15 backdrop-blur-md text-white hover:bg-black/85"
+            >
+              {isFavorite ? (
+                <Check className="h-5 w-5 text-[#2ecc71]" />
+              ) : (
+                <Bookmark className="h-5 w-5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* En-tête fiche façon Netflix */}
+        <div className="-mt-16 sm:-mt-20 relative z-10 px-4 md:px-8">
+          <div className="flex flex-col sm:flex-row sm:items-end gap-4 sm:gap-6">
+            {poster && (
+              <img
+                src={poster}
+                alt={currentItem.title}
+                className="hidden sm:block h-44 w-30 shrink-0 rounded-[14px] object-cover ring-1 ring-white/15 shadow-2xl"
+              />
+            )}
+
+            <div className="min-w-0 flex-1 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-[0.76rem] font-bold">
+                <span className="rounded bg-[#E50914] px-2 py-0.5 text-[0.68rem] uppercase tracking-wide text-white">
+                  {mediaTypeLabel(currentItem.mediaType)}
+                </span>
+                {currentItem.releaseYear && (
+                  <span className="text-white/80">{currentItem.releaseYear}</span>
+                )}
+                {detail && detail.seasons.length > 0 ? (
+                  <span className="text-white/75">
+                    {detail.seasons.length} saison{detail.seasons.length > 1 ? 's' : ''}
+                  </span>
+                ) : detail?.runtimeMinutes ? (
+                  <span className="text-white/75">{detail.runtimeMinutes} min</span>
+                ) : null}
+                {currentItem.voteAverage > 0 && (
+                  <span className="inline-flex items-center gap-1 text-white">
+                    <Star className="h-3.5 w-3.5 fill-[#f5c518] text-[#f5c518]" />
+                    {currentItem.voteAverage.toFixed(1)}
+                  </span>
+                )}
+              </div>
+
+              <h1 className="type-display text-white">{currentItem.title}</h1>
+              {detail?.genres && detail.genres.length > 0 && (
+                <div className="text-[0.8rem] text-white/55">{detail.genres.join(' · ')}</div>
+              )}
+
+              {/* Actions principales Netflix */}
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={loadingDetail || !detail}
+                  onClick={() => {
+                    if (!detail) return;
+                    if (isSeries) {
+                      openSourcesForEpisode(selectedEpisode);
+                    } else {
+                      openSourcesForMovie();
+                    }
+                  }}
+                  className="fluid-press inline-flex flex-1 sm:flex-initial items-center justify-center gap-2 rounded-lg bg-white px-6 py-3 text-[0.92rem] font-extrabold text-black hover:bg-white/90 disabled:opacity-45"
+                >
+                  <Play className="h-4.5 w-4.5 fill-current" />
+                  <span>
+                    {loadingDetail
+                      ? 'Chargement…'
+                      : isSeries
+                        ? latestShowProgress
+                          ? `Reprendre ${epTag}`
+                          : `Regarder ${epTag}`
+                        : 'Voir les sources · Lecture'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onToggleFavorite(currentItem)}
+                  className="fluid-press inline-flex items-center justify-center gap-2 rounded-lg bg-white/12 border border-white/14 px-4 py-3 text-[0.86rem] font-semibold text-white hover:bg-white/18"
+                >
+                  {isFavorite ? (
+                    <>
+                      <Check className="h-4 w-4 text-[#2ecc71]" />
+                      <span>Ma Liste</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bookmark className="h-4 w-4" />
+                      <span>+ Ma Liste</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {currentItem.overview && (
+            <p className="mt-5 max-w-3xl text-[0.94rem] leading-relaxed text-white/78">
+              {currentItem.overview}
+            </p>
+          )}
+
+          {errorBanner && (
+            <div className="mt-5 rounded-2xl bg-[#ff453a]/15 border border-[#ff453a]/30 px-4 py-3 text-[0.84rem] text-[#ff938c]">
+              {errorBanner}
+            </div>
+          )}
+
+          {/* Section Épisodes pure façon Netflix (cliquez un épisode → ouvre la page Sources dédiée) */}
+          {detail && isSeries && detail.seasons.length > 0 && (
+            <section className="mt-8 border-t border-white/[0.1] pt-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                {detail.seasons.length > 1 ? (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setSeasonMenuOpen((v) => !v)}
+                      aria-haspopup="listbox"
+                      aria-expanded={seasonMenuOpen}
+                      className="fluid-press inline-flex items-center gap-2 rounded-lg bg-[#1c1c24] border border-white/16 px-4 py-2 text-[0.88rem] font-bold text-white hover:border-white/30"
+                    >
+                      <span>Saison {selectedSeason}</span>
+                      <ChevronDown
+                        className={`h-4 w-4 text-white/70 transition-transform ${
+                          seasonMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {seasonMenuOpen && (
+                      <>
+                        <div
+                          className="fixed inset-0 z-20"
+                          onClick={() => setSeasonMenuOpen(false)}
+                        />
+                        <div
+                          role="listbox"
+                          className="absolute left-0 top-full z-30 mt-2 max-h-72 w-56 overflow-y-auto rounded-xl bg-[#181820] border border-white/16 p-1.5 shadow-[0_20px_50px_rgba(0,0,0,0.85)]"
+                        >
+                          {detail.seasons.map((s) => {
+                            const activeSeason = s.seasonNumber === selectedSeason;
+                            return (
+                              <button
+                                key={s.seasonNumber}
+                                type="button"
+                                role="option"
+                                aria-selected={activeSeason}
+                                onClick={() => {
+                                  setSelectedSeason(s.seasonNumber);
+                                  setSelectedEpisode(1);
+                                  setSeasonMenuOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[0.84rem] transition-colors ${
+                                  activeSeason
+                                    ? 'bg-[#E50914] font-bold text-white'
+                                    : 'text-white/80 hover:bg-white/10 hover:text-white'
+                                }`}
+                              >
+                                <span>Saison {s.seasonNumber}</span>
+                                <span
+                                  className={`text-[0.72rem] ${
+                                    activeSeason ? 'text-white/90' : 'text-white/45'
+                                  }`}
+                                >
+                                  {s.episodeCount} ép.
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <h2 className="type-section text-white">Épisodes</h2>
+                )}
+
+                <span className="text-[0.78rem] text-white/50">
+                  {episodes.length} épisode{episodes.length > 1 ? 's' : ''} · Cliquez sur un épisode
+                  pour voir ses sources
+                </span>
+              </div>
+
+              {loadingEpisodes ? (
+                <div className="flex items-center justify-center py-14">
+                  <Loader2 className="h-7 w-7 animate-spin text-[#E50914]" />
                 </div>
               ) : (
-                displayedSources.map((src) => (
-                  <StreamSourceCard
-                    key={src.id}
-                    source={src}
-                    busy={resolvingId === src.id}
-                    debridLabel={debridLabel}
-                    onPlay={() => void executePlay(src)}
-                    onDownload={src.canDownloadOffline ? () => void handleDownload(src) : undefined}
-                  />
-                ))
+                <div className="divide-y divide-white/[0.08]">
+                  {episodes.map((ep) => {
+                    const still = tmdbStill(ep.stillPath);
+                    const epProg = episodeProgressMap.get(`${ep.seasonNumber}:${ep.episodeNumber}`);
+                    const epRatio =
+                      epProg && epProg.durationSec > 0
+                        ? Math.max(0.03, Math.min(1, epProg.positionSec / epProg.durationSec))
+                        : 0;
+                    const isWatched = epRatio >= 0.9;
+
+                    return (
+                      <button
+                        key={ep.episodeNumber}
+                        type="button"
+                        onClick={() => openSourcesForEpisode(ep.episodeNumber)}
+                        className="group w-full py-4 px-2 sm:px-3 text-left rounded-xl transition-colors hover:bg-white/[0.04]"
+                      >
+                        <div className="flex items-center gap-3.5 sm:gap-5">
+                          <span className="hidden sm:flex w-7 shrink-0 items-center justify-center text-[1.1rem] font-extrabold tabular-nums text-white/40 group-hover:text-white">
+                            {ep.episodeNumber}
+                          </span>
+
+                          {/* Vignette 16:9 */}
+                          <div className="relative aspect-video w-[132px] sm:w-[168px] shrink-0 overflow-hidden rounded-lg bg-[#202028] ring-1 ring-white/10">
+                            {still ? (
+                              <img
+                                src={still}
+                                alt={ep.name}
+                                loading="lazy"
+                                className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center">
+                                <Film className="h-6 w-6 text-white/30" />
+                              </div>
+                            )}
+
+                            <div className="absolute inset-0 flex items-center justify-center bg-black/20 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-black/75 text-white ring-1 ring-white/60">
+                                <Play className="h-4 w-4 fill-current ml-0.5" />
+                              </span>
+                            </div>
+
+                            {isWatched && (
+                              <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#2ecc71] text-black shadow">
+                                <Check className="h-3 w-3 stroke-[3]" />
+                              </span>
+                            )}
+
+                            {epRatio > 0 && !isWatched && (
+                              <div className="absolute inset-x-0 bottom-0 h-1 bg-white/25">
+                                <div
+                                  className="h-full bg-[#E50914]"
+                                  style={{ width: `${Math.round(epRatio * 100)}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Titre & métadonnées (synopsis sur desktop ici, pleine largeur dessous sur mobile) */}
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="text-[0.92rem] sm:text-[0.98rem] font-bold text-white leading-snug line-clamp-2">
+                                <span className="sm:hidden text-white/60 mr-1.5">
+                                  {ep.episodeNumber}.
+                                </span>
+                                {ep.name}
+                              </div>
+                              {ep.runtimeMinutes && (
+                                <span className="shrink-0 text-[0.76rem] font-medium text-white/50">
+                                  {ep.runtimeMinutes} min
+                                </span>
+                              )}
+                            </div>
+                            {ep.absoluteEpisodeNumber != null &&
+                              ep.absoluteEpisodeNumber !== ep.episodeNumber && (
+                                <div className="text-[0.72rem] font-semibold text-[#ff5a63]">
+                                  {formatEpisodeCode(ep)}
+                                </div>
+                              )}
+                            {ep.overview && (
+                              <p className="hidden sm:block line-clamp-2 text-[0.82rem] leading-relaxed text-white/62">
+                                {ep.overview}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Synopsis pleine largeur sur mobile (exactement comme Netflix mobile) */}
+                        {ep.overview && (
+                          <p className="mt-2.5 sm:hidden line-clamp-3 text-[0.8rem] leading-relaxed text-white/65">
+                            {ep.overview}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
-            </div>
-          </section>
-          </div>
+            </section>
+          )}
         </div>
       </div>
     </div>

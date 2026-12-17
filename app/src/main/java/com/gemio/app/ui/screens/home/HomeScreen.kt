@@ -352,49 +352,53 @@ fun HomeScreen(
                 }
             }
 
-            // 3. Bandeau « Vous ne savez pas quoi regarder ? » + Rotation dynamique du catalogue
+            // 3. Bandeau compact « Pas d'idée ? » + Rotation dynamique du catalogue
             if (tmdbKey.isNotBlank()) {
                 item(key = "dynamic_rotation_bar") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = horizontalPad)
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(GemioColors.SurfaceGrouped)
-                            .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(18.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .border(1.dp, Color(0x16FFFFFF), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(GemioColors.NetflixRed.copy(alpha = 0.18f))
-                                    .border(1.dp, GemioColors.NetflixRed.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                                    .border(1.dp, GemioColors.NetflixRed.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Rounded.Casino,
                                     contentDescription = null,
                                     tint = GemioColors.NetflixRedSoft,
-                                    modifier = Modifier.size(21.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Vous ne savez pas quoi regarder ?",
+                                    text = "Pas d’idée ce soir ?",
                                     color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${catalog?.rotationLabel ?: "Catalogue dynamique"} · Change auto ou en 1 clic",
+                                    text = catalog?.rotationLabel ?: "Catalogue dynamique",
                                     color = GemioColors.TextMuted,
-                                    fontSize = 12.sp
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -413,24 +417,23 @@ fun HomeScreen(
                                     contentColor = Color.White
                                 ),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
                             ) {
                                 if (loading) {
                                     CircularProgressIndicator(
                                         color = Color.White,
                                         strokeWidth = 2.dp,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 } else {
-                                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(15.dp))
                                 }
-                                Spacer(Modifier.width(6.dp))
+                                Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = "Nouvelle sélection",
+                                    text = "Renouveler",
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = 1
                                 )
                             }
 
@@ -442,10 +445,10 @@ fun HomeScreen(
                                     contentColor = Color.White
                                 ),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
                             ) {
-                                Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
+                                Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(5.dp))
                                 Text(
                                     text = "Propose-moi",
                                     fontWeight = FontWeight.ExtraBold,
@@ -576,7 +579,7 @@ private fun NetflixTopBarRow(
                 modifier = Modifier.size(18.dp)
             )
             Text(
-                text = "Rechercher un titre…",
+                text = "Rechercher…",
                 color = Color(0x88FFFFFF),
                 fontSize = 13.sp,
                 maxLines = 1,
