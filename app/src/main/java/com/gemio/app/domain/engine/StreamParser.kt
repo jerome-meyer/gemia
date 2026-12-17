@@ -48,7 +48,10 @@ object StreamParser {
     private val res1080Regex = Regex("""\b(1080p|1080i|FHD)\b""", RegexOption.IGNORE_CASE)
     private val res720Regex = Regex("""\b720p\b|(?<!DTS[\s.\-_])\bHD\b""", RegexOption.IGNORE_CASE)
     private val res480Regex = Regex("""\b(480p|576p|DVDRip|BDRip|SD)\b""", RegexOption.IGNORE_CASE)
-    private val camRegex = Regex("""\b(CAM|HDCAM|TS|TELESYNC|TC|TELECINE|WORKPRINT|SCREENER|SCR)\b""", RegexOption.IGNORE_CASE)
+    private val camRegex = Regex(
+        """\b(CAM|CAMRIP|HDCAM|HDCAMRIP|TS|HDTS|TSRIP|TELESYNC|TC|TELECINE|WORKPRINT|SCREENER|SCR|DVDSCR|PREDVD|PRE[\s.\-_]?DVD|KORSUB|HC[\s.\-_]?HDRIP)\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     // HDR & Codecs
     private val dvRegex = Regex("""\b(DoVi|DV|Dolby[\s.\-_]?Vision)\b""", RegexOption.IGNORE_CASE)

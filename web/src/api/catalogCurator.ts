@@ -1,4 +1,5 @@
 import { DEMO_ANIME, DEMO_MOVIES, DEMO_SERIES } from '../data/demoData.ts';
+import { isFutureIsoDate } from '../engine/releaseStatus.ts';
 import type { MediaItem, MediaType } from '../types/models.ts';
 import { isAnimeHeuristic, mapMedia, tmdbFetch, type TmdbDto } from './tmdb.ts';
 
@@ -444,7 +445,10 @@ async function executeRecipe(
     const items = (res.results ?? [])
       .filter((dto) => (recipe.excludeAnime ? !isAnimeHeuristic(dto) : true))
       .map((dto) => mapMedia(dto, recipe.mediaType))
-      .filter((x): x is MediaItem => x !== null && Boolean(x.posterPath));
+      .filter(
+        (x): x is MediaItem =>
+          x !== null && Boolean(x.posterPath) && !isFutureIsoDate(x.releaseDate),
+      );
 
     if (items.length < 4) return null;
     // Légère permutation déterministe des 12 premiers pour renouveler la tête de gondole
@@ -558,9 +562,11 @@ export async function loadDynamicCatalog(
       .filter((x): x is MediaItem => x !== null);
   }
 
-  const withBackdrop = dailyTrending.filter((i) => Boolean(i.backdropPath));
+  const releasedDaily = dailyTrending.filter((i) => !isFutureIsoDate(i.releaseDate));
+  const dailyBase = releasedDaily.length >= 6 ? releasedDaily : dailyTrending;
+  const withBackdrop = dailyBase.filter((i) => Boolean(i.backdropPath));
   const heroPool = seededShuffle(withBackdrop.slice(0, 10), seed).slice(0, 6);
-  const topTenToday = dailyTrending.filter((i) => Boolean(i.posterPath)).slice(0, 10);
+  const topTenToday = dailyBase.filter((i) => Boolean(i.posterPath)).slice(0, 10);
 
   // 2. Sélection rotative de 7 collections éditoriales adaptées à la catégorie
   const eligibleRecipes = SHELF_RECIPES.filter((r) => r.categories.includes(category));
@@ -646,10 +652,13 @@ async function fetchSingleTypeRecommendations(
     ? Math.floor(Math.random() * 4) + 1
     : Math.floor(Math.random() * 2) + 1;
 
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const dateLteKey = isMovie ? 'primary_release_date.lte' : 'first_air_date.lte';
   const params: Record<string, string> = {
     include_adult: 'false',
     page: String(randomPage),
     sort_by: 'popularity.desc',
+    [dateLteKey]: todayIso,
   };
 
   // Filtrage type (Film / Série / Animé)
@@ -670,7 +679,6 @@ async function fetchSingleTypeRecommendations(
     }
 
     const dateGteKey = isMovie ? 'primary_release_date.gte' : 'first_air_date.gte';
-    const dateLteKey = isMovie ? 'primary_release_date.lte' : 'first_air_date.lte';
     if (filters.era === 'RECENT') {
       params[dateGteKey] = '2023-01-01';
     } else if (filters.era === 'MODERN') {
@@ -715,7 +723,10 @@ async function fetchSingleTypeRecommendations(
   return (data.results ?? [])
     .filter((d) => (chosenType === 'TV' ? !isAnimeHeuristic(d) : true))
     .map((d) => mapMedia(d, chosenType))
-    .filter((x): x is MediaItem => x !== null && Boolean(x.posterPath || x.backdropPath));
+    .filter(
+      (x): x is MediaItem =>
+        x !== null && Boolean(x.posterPath || x.backdropPath) && !isFutureIsoDate(x.releaseDate),
+    );
 }
 
 /**

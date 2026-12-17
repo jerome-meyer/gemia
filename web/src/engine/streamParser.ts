@@ -35,7 +35,8 @@ const res2160Regex = /\b(2160p|4K|UHD)\b/i;
 const res1080Regex = /\b(1080p|1080i|FHD)\b/i;
 const res720Regex = /\b720p\b|(?<!DTS[\s.\-_])\bHD\b/i;
 const res480Regex = /\b(480p|576p|DVDRip|BDRip|SD)\b/i;
-const camRegex = /\b(CAM|HDCAM|TS|TELESYNC|TC|TELECINE|WORKPRINT|SCREENER|SCR)\b/i;
+const camRegex =
+  /\b(CAM|CAMRIP|HDCAM|HDCAMRIP|TS|HDTS|TSRIP|TELESYNC|TC|TELECINE|WORKPRINT|SCREENER|SCR|DVDSCR|PREDVD|PRE[\s.\-_]?DVD|KORSUB|HC[\s.\-_]?HDRIP)\b/i;
 
 const dvRegex = /\b(DoVi|DV|Dolby[\s.\-_]?Vision)\b/i;
 const hdr10PlusRegex = /\bHDR10(?:\+|Plus\b)/i;

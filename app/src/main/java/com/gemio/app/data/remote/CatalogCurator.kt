@@ -1,5 +1,6 @@
 package com.gemio.app.data.remote
 
+import com.gemio.app.domain.engine.ReleaseAvailabilityEvaluator
 import com.gemio.app.domain.model.MediaItem
 import com.gemio.app.domain.model.MediaType
 import kotlinx.coroutines.async
@@ -455,9 +456,11 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             )
         }
 
-        val withBackdrop = dailyTrending.filter { !it.backdropPath.isNullOrBlank() }
+        val releasedDaily = dailyTrending.filterNot { ReleaseAvailabilityEvaluator.isFutureIsoDate(it.releaseDate) }
+        val dailyBase = if (releasedDaily.size >= 6) releasedDaily else dailyTrending
+        val withBackdrop = dailyBase.filter { !it.backdropPath.isNullOrBlank() }
         val heroPool = seededShuffle(withBackdrop.take(10), seed).take(6)
-        val topTenToday = dailyTrending.filter { !it.posterPath.isNullOrBlank() }.take(10)
+        val topTenToday = dailyBase.filter { !it.posterPath.isNullOrBlank() }.take(10)
 
         val eligibleRecipes = recipes.filter { category in it.categories }
         val pickedRecipes = seededShuffle(eligibleRecipes, seed).take(7)
@@ -496,7 +499,10 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             params = params,
             forcedType = recipe.mediaType,
             excludeAnime = recipe.excludeAnime
-        ).filter { !it.posterPath.isNullOrBlank() }
+        ).filter {
+            !it.posterPath.isNullOrBlank() &&
+                !ReleaseAvailabilityEvaluator.isFutureIsoDate(it.releaseDate)
+        }
 
         if (items.size < 4) return null
         val head = seededShuffle(items.take(12), seed + recipe.id.first().code)
@@ -549,10 +555,13 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
         val endpoint = if (isMovie) "discover/movie" else "discover/tv"
         val randomPage = if (surpriseMe) Random.nextInt(1, 5) else Random.nextInt(1, 3)
 
+        val todayIso = LocalDate.now().toString()
+        val dateLteKey = if (isMovie) "primary_release_date.lte" else "first_air_date.lte"
         val params = linkedMapOf(
             "include_adult" to "false",
             "page" to randomPage.toString(),
-            "sort_by" to "popularity.desc"
+            "sort_by" to "popularity.desc",
+            dateLteKey to todayIso
         )
 
         val genreParts = mutableListOf<String>()
@@ -569,7 +578,6 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             }
 
             val dateGteKey = if (isMovie) "primary_release_date.gte" else "first_air_date.gte"
-            val dateLteKey = if (isMovie) "primary_release_date.lte" else "first_air_date.lte"
             when (filters.era) {
                 EraFilter.RECENT -> params[dateGteKey] = "2023-01-01"
                 EraFilter.MODERN -> {
@@ -626,7 +634,10 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
                 excludeAnime = chosenType == MediaType.TV
             )
         }
-        return items.filter { !it.posterPath.isNullOrBlank() || !it.backdropPath.isNullOrBlank() }
+        return items.filter {
+            (!it.posterPath.isNullOrBlank() || !it.backdropPath.isNullOrBlank()) &&
+                !ReleaseAvailabilityEvaluator.isFutureIsoDate(it.releaseDate)
+        }
     }
 
     companion object {

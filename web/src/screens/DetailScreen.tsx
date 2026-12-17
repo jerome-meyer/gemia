@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Bookmark,
+  CalendarClock,
   Check,
   ChevronDown,
   ExternalLink,
@@ -21,6 +23,13 @@ import { StreamSourceCard } from '../components/MediaCards.tsx';
 import { YoutubeTrailerCard } from '../components/YoutubeTrailerCard.tsx';
 import { DEMO_DETAIL, DEMO_PLAYBACK, DEMO_SOURCES } from '../data/demoData.ts';
 import { launchIosExternalPlayer } from '../engine/iosPlayers.ts';
+import {
+  buildRecentQualityWarning,
+  evaluateEpisodeRelease,
+  evaluateTitleRelease,
+  formatIsoDateFr,
+  isFutureIsoDate,
+} from '../engine/releaseStatus.ts';
 import { MAX_DISPLAYED_SOURCES, rankAndFilterStreams } from '../engine/streamRanker.ts';
 import { resolveActiveDebridProvider } from '../store/useGemioStore.ts';
 import {
@@ -312,9 +321,21 @@ export function DetailScreen({
     [activeDebrid, addons, demoMode, detail, filterMode, selectedEpisode, selectedSeason, settings],
   );
 
-  // Déclenche la recherche dès qu'on ouvre la page Sources (ou qu'un fallback change d'épisode)
+  // Déclenche la recherche dès qu'on ouvre la page Sources (sauf si le titre/épisode n'est pas encore sorti)
   useEffect(() => {
     if (!showSourcesPage || !detail) return;
+    const rel =
+      detail.item.mediaType === 'MOVIE'
+        ? evaluateTitleRelease(detail)
+        : evaluateEpisodeRelease(
+            episodes.find((e) => e.episodeNumber === selectedEpisode) ?? null,
+            detail,
+          );
+    if (rel.state === 'NOT_YET_RELEASED') {
+      setSourceResult(null);
+      setLoadingSources(false);
+      return;
+    }
     void fetchSources();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showSourcesPage, detail, selectedSeason, selectedEpisode]);
@@ -451,6 +472,18 @@ export function DetailScreen({
     () => episodes.find((e) => e.episodeNumber === selectedEpisode) ?? null,
     [episodes, selectedEpisode],
   );
+  const titleRelease = useMemo(
+    () => (detail ? evaluateTitleRelease(detail) : null),
+    [detail],
+  );
+  const activeRelease = useMemo(() => {
+    if (!detail) return null;
+    return isSeries ? evaluateEpisodeRelease(activeEpisodeObj, detail) : titleRelease;
+  }, [activeEpisodeObj, detail, isSeries, titleRelease]);
+  const recentQualityWarning = useMemo(() => {
+    if (!detail || !activeRelease) return null;
+    return buildRecentQualityWarning(activeRelease, detail.item.mediaType, displayedSources);
+  }, [activeRelease, detail, displayedSources]);
 
   // =========================================================================
   // VUE 2 : PAGE DÉDIÉE « SOURCES » (s'ouvre uniquement au clic sur un épisode ou un film)
@@ -595,9 +628,21 @@ export function DetailScreen({
             </div>
           </div>
 
-          {/* Liste des sources */}
-          <div className="space-y-2.5">
-            {loadingSources ? (
+          {/* Liste des sources (ou message dédié si non sorti / sorti récemment) */}
+          <div className="space-y-3">
+            {activeRelease?.state === 'NOT_YET_RELEASED' ? (
+              <div className="rounded-3xl bg-[#16161f] border border-white/12 p-6 text-center space-y-2.5">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white/85">
+                  <CalendarClock className="h-6 w-6" />
+                </div>
+                <div className="text-[1rem] font-bold text-white">
+                  {activeRelease.emptySourcesTitle}
+                </div>
+                <p className="mx-auto max-w-md text-[0.84rem] leading-relaxed text-white/65">
+                  {activeRelease.emptySourcesBody}
+                </p>
+              </div>
+            ) : loadingSources ? (
               <div className="space-y-2.5">
                 <div className="flex items-center gap-2 text-[0.82rem] text-white/60 pb-1">
                   <Loader2 className="h-4 w-4 animate-spin text-[#E50914]" />
@@ -608,32 +653,72 @@ export function DetailScreen({
                 ))}
               </div>
             ) : displayedSources.length === 0 ? (
-              <div className="ios26-surface-card rounded-3xl p-6 text-center space-y-3">
-                <div className="text-[0.9rem] font-semibold text-white">
-                  Aucune source ne correspond aux filtres sélectionnés.
+              activeRelease?.state === 'RECENTLY_RELEASED' ? (
+                <div className="rounded-3xl bg-[#16161f] border border-[#f5c518]/25 p-6 text-center space-y-3">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#f5c518]/14 text-[#f5c518]">
+                    <CalendarClock className="h-6 w-6" />
+                  </div>
+                  <div className="text-[0.98rem] font-bold text-white">
+                    {activeRelease.emptySourcesTitle}
+                  </div>
+                  <p className="mx-auto max-w-lg text-[0.84rem] leading-relaxed text-white/70">
+                    {activeRelease.emptySourcesBody}
+                  </p>
+                  {sourceResult &&
+                    sourceResult.allRawSources.length > 0 &&
+                    filterMode !== 'SHOW_EVERYTHING' && (
+                      <button
+                        type="button"
+                        onClick={() => setFilterMode('SHOW_EVERYTHING')}
+                        className="fluid-press rounded-full bg-white/12 px-4 py-2 text-[0.8rem] font-semibold text-white hover:bg-white/20"
+                      >
+                        Voir toutes les pistes ({sourceResult.allRawSources.length})
+                      </button>
+                    )}
                 </div>
-                <p className="text-[0.8rem] text-white/55">
-                  Essayez « Tout afficher » pour voir toutes les pistes disponibles.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('SHOW_EVERYTHING')}
-                  className="fluid-press rounded-full bg-white/12 px-4 py-2 text-[0.8rem] font-semibold text-white hover:bg-white/20"
-                >
-                  Tout afficher
-                </button>
-              </div>
+              ) : (
+                <div className="ios26-surface-card rounded-3xl p-6 text-center space-y-3">
+                  <div className="text-[0.9rem] font-semibold text-white">
+                    Aucune source ne correspond aux filtres sélectionnés.
+                  </div>
+                  <p className="text-[0.8rem] text-white/55">
+                    Essayez « Tout afficher » pour voir toutes les pistes disponibles.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setFilterMode('SHOW_EVERYTHING')}
+                    className="fluid-press rounded-full bg-white/12 px-4 py-2 text-[0.8rem] font-semibold text-white hover:bg-white/20"
+                  >
+                    Tout afficher
+                  </button>
+                </div>
+              )
             ) : (
-              displayedSources.map((src) => (
-                <StreamSourceCard
-                  key={src.id}
-                  source={src}
-                  busy={resolvingId === src.id}
-                  debridLabel={debridLabel}
-                  onPlay={() => void executePlay(src)}
-                  onDownload={src.canDownloadOffline ? () => void handleDownload(src) : undefined}
-                />
-              ))
+              <>
+                {recentQualityWarning && (
+                  <div className="flex items-start gap-3 rounded-2xl bg-[#f5c518]/10 border border-[#f5c518]/30 px-4 py-3.5 text-left">
+                    <AlertTriangle className="h-5 w-5 shrink-0 text-[#f5c518] mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="text-[0.86rem] font-bold text-[#ffe07d]">
+                        {recentQualityWarning.title}
+                      </div>
+                      <p className="text-[0.8rem] leading-relaxed text-white/78">
+                        {recentQualityWarning.body}
+                      </p>
+                    </div>
+                  </div>
+                )}
+                {displayedSources.map((src) => (
+                  <StreamSourceCard
+                    key={src.id}
+                    source={src}
+                    busy={resolvingId === src.id}
+                    debridLabel={debridLabel}
+                    onPlay={() => void executePlay(src)}
+                    onDownload={src.canDownloadOffline ? () => void handleDownload(src) : undefined}
+                  />
+                ))}
+              </>
             )}
           </div>
         </div>
@@ -725,30 +810,41 @@ export function DetailScreen({
 
               {/* Actions principales Netflix */}
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  disabled={loadingDetail || !detail}
-                  onClick={() => {
-                    if (!detail) return;
-                    if (isSeries) {
-                      openSourcesForEpisode(selectedEpisode);
-                    } else {
-                      openSourcesForMovie();
-                    }
-                  }}
-                  className="fluid-press inline-flex flex-1 sm:flex-initial items-center justify-center gap-2 rounded-lg bg-white px-6 py-3 text-[0.92rem] font-extrabold text-black hover:bg-white/90 disabled:opacity-45"
-                >
-                  <Play className="h-4.5 w-4.5 fill-current" />
-                  <span>
-                    {loadingDetail
-                      ? 'Chargement…'
-                      : isSeries
-                        ? latestShowProgress
-                          ? `Reprendre ${epTag}`
-                          : `Regarder ${epTag}`
-                        : 'Voir les sources · Lecture'}
-                  </span>
-                </button>
+                {titleRelease?.state === 'NOT_YET_RELEASED' ? (
+                  <div className="inline-flex flex-1 sm:flex-initial items-center justify-center gap-2 rounded-lg bg-white/12 border border-white/15 px-5 py-3 text-[0.88rem] font-bold text-white/85">
+                    <CalendarClock className="h-4.5 w-4.5 text-[#f5c518]" />
+                    <span>
+                      {titleRelease.formattedDateFr
+                        ? `Sortie le ${titleRelease.formattedDateFr}`
+                        : 'Pas encore sorti'}
+                    </span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={loadingDetail || !detail}
+                    onClick={() => {
+                      if (!detail) return;
+                      if (isSeries) {
+                        openSourcesForEpisode(selectedEpisode);
+                      } else {
+                        openSourcesForMovie();
+                      }
+                    }}
+                    className="fluid-press inline-flex flex-1 sm:flex-initial items-center justify-center gap-2 rounded-lg bg-white px-6 py-3 text-[0.92rem] font-extrabold text-black hover:bg-white/90 disabled:opacity-45"
+                  >
+                    <Play className="h-4.5 w-4.5 fill-current" />
+                    <span>
+                      {loadingDetail
+                        ? 'Chargement…'
+                        : isSeries
+                          ? latestShowProgress
+                            ? `Reprendre ${epTag}`
+                            : `Regarder ${epTag}`
+                          : 'Voir les sources · Lecture'}
+                    </span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -770,6 +866,21 @@ export function DetailScreen({
               </div>
             </div>
           </div>
+
+          {/* Bandeau dédié si le film / la série / l'animé n'est pas encore sorti */}
+          {titleRelease?.state === 'NOT_YET_RELEASED' && (
+            <div className="mt-5 flex items-start gap-3 rounded-2xl bg-[#16161f] border border-white/14 px-4 py-3.5">
+              <CalendarClock className="h-5 w-5 shrink-0 text-[#f5c518] mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="text-[0.9rem] font-bold text-white">
+                  {titleRelease.bannerTitle}
+                </div>
+                <p className="text-[0.82rem] leading-relaxed text-white/68">
+                  {titleRelease.bannerSubtitle}
+                </p>
+              </div>
+            </div>
+          )}
 
           {currentItem.overview && (
             <p className="mt-5 max-w-3xl text-[0.94rem] leading-relaxed text-white/78">
@@ -959,11 +1070,17 @@ export function DetailScreen({
                                 )}
                                 {ep.name}
                               </div>
-                              {ep.runtimeMinutes && (
+                              {isFutureIsoDate(ep.airDate) ? (
+                                <span className="shrink-0 rounded bg-white/10 px-2 py-0.5 text-[0.7rem] font-semibold text-[#ffe07d]">
+                                  {formatIsoDateFr(ep.airDate, true)
+                                    ? `Sort le ${formatIsoDateFr(ep.airDate, true)}`
+                                    : 'À venir'}
+                                </span>
+                              ) : ep.runtimeMinutes ? (
                                 <span className="shrink-0 text-[0.76rem] font-medium text-white/50">
                                   {ep.runtimeMinutes} min
                                 </span>
-                              )}
+                              ) : null}
                             </div>
                             {ep.absoluteEpisodeNumber != null &&
                               ep.absoluteEpisodeNumber !== ep.episodeNumber && (

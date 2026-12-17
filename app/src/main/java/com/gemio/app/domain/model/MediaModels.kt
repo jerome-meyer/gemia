@@ -20,6 +20,7 @@ data class MediaItem(
     val posterPath: String? = null,
     val backdropPath: String? = null,
     val releaseYear: String? = null,
+    val releaseDate: String? = null,
     val voteAverage: Double = 0.0,
     val genreIds: List<Int> = emptyList(),
     val originalLanguage: String? = null

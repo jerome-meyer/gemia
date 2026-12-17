@@ -6,6 +6,8 @@ import com.gemio.app.data.remote.AnimeMetadataClient
 import com.gemio.app.data.remote.CatalogCurator
 import com.gemio.app.data.remote.MoodGenreFilter
 import com.gemio.app.data.remote.TorBoxApi
+import com.gemio.app.domain.engine.ReleaseAvailabilityEvaluator
+import com.gemio.app.domain.engine.ReleaseState
 import com.gemio.app.domain.engine.SourceOrchestrator
 import com.gemio.app.domain.engine.StreamParser
 import com.gemio.app.domain.engine.StreamRanker
@@ -27,6 +29,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 
 class StreamEngineTest {
 
@@ -338,5 +341,73 @@ class StreamEngineTest {
         )
         assertNull(SourceOrchestrator.pickBestSameProviderSource(listOf(otherProvider), cur))
         assertEquals("same", SourceOrchestrator.pickBestSameProviderSource(listOf(otherProvider, sameProvider), cur)?.id)
+    }
+
+    @Test
+    fun releaseAvailabilityDetectsUnreleasedRecentAndQualityWarnings() {
+        val today = LocalDate.of(2026, 12, 17)
+
+        val futureAnime = MediaDetail(
+            item = MediaItem(
+                id = 10,
+                mediaType = MediaType.ANIME,
+                title = "Future Anime",
+                releaseYear = "2027",
+                releaseDate = "2027-04-05"
+            ),
+            status = "Planned"
+        )
+        val animeRel = ReleaseAvailabilityEvaluator.evaluateTitle(futureAnime, today)
+        assertEquals(ReleaseState.NOT_YET_RELEASED, animeRel.state)
+        assertEquals("Cet animé n’est pas encore sorti", animeRel.bannerTitle)
+        assertEquals("5 avril 2027", animeRel.formattedDateFr)
+
+        val recentMovie = MediaDetail(
+            item = MediaItem(
+                id = 11,
+                mediaType = MediaType.MOVIE,
+                title = "Blockbuster Cinéma",
+                releaseYear = "2026",
+                releaseDate = "2026-11-25"
+            ),
+            status = "Released"
+        )
+        val movieRel = ReleaseAvailabilityEvaluator.evaluateTitle(recentMovie, today)
+        assertEquals(ReleaseState.RECENTLY_RELEASED, movieRel.state)
+        assertTrue(movieRel.emptySourcesTitle.orEmpty().contains("sorti récemment"))
+
+        val hdts = StreamParser.parseStream(
+            id = "cam1",
+            rawTitle = "Blockbuster.2026.FRENCH.HDTS.XviD-TEAM",
+            provider = SourceProvider.TORRENTIO,
+            providerBadge = "Torrentio"
+        )
+        assertEquals(0, hdts.resolution)
+        val warn = ReleaseAvailabilityEvaluator.buildRecentQualityWarning(movieRel, MediaType.MOVIE, listOf(hdts))
+        assertNotNull(warn)
+        assertTrue(warn!!.body.contains("SD / Cam"))
+
+        val cleanHd = StreamParser.parseStream(
+            id = "hd1",
+            rawTitle = "Blockbuster.2026.MULTI.VFF.1080p.WEB-DL.H265",
+            provider = SourceProvider.TORRENTIO,
+            providerBadge = "Torrentio"
+        )
+        assertNull(ReleaseAvailabilityEvaluator.buildRecentQualityWarning(movieRel, MediaType.MOVIE, listOf(cleanHd)))
+
+        val futureEp = EpisodeItem(
+            seasonNumber = 1,
+            episodeNumber = 8,
+            name = "Épisode 8",
+            overview = "",
+            airDate = "2026-12-28"
+        )
+        val parentShow = MediaDetail(
+            item = MediaItem(id = 12, mediaType = MediaType.TV, title = "Série", releaseDate = "2026-10-01"),
+            status = "Returning Series"
+        )
+        val epRel = ReleaseAvailabilityEvaluator.evaluateEpisode(futureEp, parentShow, today)
+        assertEquals(ReleaseState.NOT_YET_RELEASED, epRel.state)
+        assertEquals("Cet épisode n’est pas encore diffusé", epRel.bannerTitle)
     }
 }

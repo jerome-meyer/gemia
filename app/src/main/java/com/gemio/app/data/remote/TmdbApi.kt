@@ -315,6 +315,7 @@ class TmdbApi(
             posterPath = dto.posterPath,
             backdropPath = dto.backdropPath,
             releaseYear = (dto.releaseDate ?: dto.firstAirDate)?.take(4),
+            releaseDate = (dto.releaseDate ?: dto.firstAirDate)?.take(10)?.takeIf { it.length == 10 },
             voteAverage = dto.voteAverage,
             genreIds = dto.genres.map { it.id },
             originalLanguage = dto.originalLanguage
@@ -509,6 +510,7 @@ class TmdbApi(
             posterPath = posterPath,
             backdropPath = backdropPath,
             releaseYear = (releaseDate ?: firstAirDate)?.take(4),
+            releaseDate = (releaseDate ?: firstAirDate)?.take(10)?.takeIf { it.length == 10 },
             voteAverage = voteAverage,
             genreIds = genreIds,
             originalLanguage = originalLanguage

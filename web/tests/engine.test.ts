@@ -16,6 +16,11 @@ import {
 } from '../src/api/animeMetadata.ts';
 import { buildDemoCatalog } from '../src/api/catalogCurator.ts';
 import { pickBestYoutubeVideo } from '../src/api/tmdb.ts';
+import {
+  buildRecentQualityWarning,
+  evaluateEpisodeRelease,
+  evaluateTitleRelease,
+} from '../src/engine/releaseStatus.ts';
 import { parseStream } from '../src/engine/streamParser.ts';
 import { MAX_DISPLAYED_SOURCES, rankAndFilterStreams } from '../src/engine/streamRanker.ts';
 import { buildExternalPlayerScheme } from '../src/engine/iosPlayers.ts';
@@ -330,4 +335,88 @@ test('pickBestYoutubeVideo privilégie Trailer officiel FR sur Teaser et ignore 
   assert.equal(picked.language, 'fr');
   assert.equal(picked.isSeasonSpecific, true);
   assert.equal(picked.seasonNumber, 2);
+});
+
+test('ReleaseAvailability détecte non-sorti, sortie récente, avertissement qualité et tags CAM étendus', () => {
+  const refNow = new Date('2026-12-17T12:00:00Z');
+
+  const futureAnime = {
+    item: {
+      id: 1,
+      mediaType: 'ANIME' as const,
+      title: 'Future Anime',
+      originalTitle: 'Future Anime',
+      overview: '',
+      posterPath: null,
+      backdropPath: null,
+      releaseYear: '2027',
+      releaseDate: '2027-04-05',
+      voteAverage: 0,
+      genreIds: [16],
+      originalLanguage: 'ja',
+    },
+    imdbId: null,
+    runtimeMinutes: 24,
+    genres: ['Animation'],
+    tagline: null,
+    status: 'Planned',
+    seasons: [],
+  };
+  const animeRel = evaluateTitleRelease(futureAnime, refNow);
+  assert.equal(animeRel.state, 'NOT_YET_RELEASED');
+  assert.equal(animeRel.bannerTitle, 'Cet animé n’est pas encore sorti');
+  assert.equal(animeRel.formattedDateFr, '5 avril 2027');
+
+  const recentMovie = {
+    ...futureAnime,
+    item: {
+      ...futureAnime.item,
+      mediaType: 'MOVIE' as const,
+      title: 'Blockbuster Cinéma',
+      releaseYear: '2026',
+      releaseDate: '2026-11-25',
+    },
+    status: 'Released',
+  };
+  const movieRel = evaluateTitleRelease(recentMovie, refNow);
+  assert.equal(movieRel.state, 'RECENTLY_RELEASED');
+  assert.ok(movieRel.emptySourcesTitle?.includes('sorti récemment'));
+
+  const sdCamSource = parseStream({
+    id: 'cam1',
+    rawTitle: 'Blockbuster.2026.FRENCH.HDTS.XviD-TEAM\n👤 12 💾 1.1 GB',
+    provider: 'TORRENTIO',
+    providerBadge: 'Torrentio',
+  });
+  assert.equal(sdCamSource.resolution, 0);
+  const warn = buildRecentQualityWarning(movieRel, 'MOVIE', [sdCamSource]);
+  assert.ok(warn);
+  assert.ok(warn.body.includes('SD / Cam'));
+
+  const cleanWebDl = parseStream({
+    id: 'hd1',
+    rawTitle: 'Blockbuster.2026.MULTI.VFF.1080p.WEB-DL.H265\n👤 80 💾 4.2 GB',
+    provider: 'TORRENTIO',
+    providerBadge: 'Torrentio',
+  });
+  assert.equal(buildRecentQualityWarning(movieRel, 'MOVIE', [cleanWebDl]), null);
+
+  const futureEpRel = evaluateEpisodeRelease(
+    {
+      seasonNumber: 1,
+      episodeNumber: 8,
+      name: 'Épisode 8',
+      overview: '',
+      stillPath: null,
+      airDate: '2026-12-28',
+      runtimeMinutes: 24,
+    },
+    {
+      ...recentMovie,
+      item: { ...recentMovie.item, mediaType: 'TV', releaseDate: '2026-10-01' },
+    },
+    refNow,
+  );
+  assert.equal(futureEpRel.state, 'NOT_YET_RELEASED');
+  assert.equal(futureEpRel.bannerTitle, 'Cet épisode n’est pas encore diffusé');
 });

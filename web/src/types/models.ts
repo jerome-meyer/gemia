@@ -11,6 +11,7 @@ export interface MediaItem {
   posterPath: string | null;
   backdropPath: string | null;
   releaseYear: string | null;
+  releaseDate?: string | null;
   voteAverage: number;
   genreIds: number[];
   originalLanguage: string | null;

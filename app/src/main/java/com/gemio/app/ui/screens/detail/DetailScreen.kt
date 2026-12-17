@@ -44,8 +44,10 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -82,6 +84,8 @@ import com.gemio.app.AppContainer
 import com.gemio.app.core.database.FavoriteEntity
 import com.gemio.app.data.player.ExternalPlayerHelper
 import com.gemio.app.domain.engine.SourceSearchResult
+import com.gemio.app.domain.engine.ReleaseAvailabilityEvaluator
+import com.gemio.app.domain.engine.ReleaseState
 import com.gemio.app.domain.engine.StreamRanker
 import com.gemio.app.domain.model.EpisodeItem
 import com.gemio.app.domain.model.MediaDetail
@@ -211,6 +215,14 @@ fun DetailScreen(
         selectedEpisode = ep
         fallbackNotice = null
         showSourcesPage = true
+        val rel = ReleaseAvailabilityEvaluator.evaluateEpisode(ep, curDetail)
+        if (rel.state == ReleaseState.NOT_YET_RELEASED) {
+            sourceSearchJob?.cancel()
+            searchingSources = false
+            searchResult = null
+            displayedSources = emptyList()
+            return
+        }
         runSourceSearch(curDetail, ep.seasonNumber, ep.episodeNumber)
     }
 
@@ -218,6 +230,14 @@ fun DetailScreen(
         selectedEpisode = null
         fallbackNotice = null
         showSourcesPage = true
+        val rel = ReleaseAvailabilityEvaluator.evaluateTitle(curDetail)
+        if (rel.state == ReleaseState.NOT_YET_RELEASED) {
+            sourceSearchJob?.cancel()
+            searchingSources = false
+            searchResult = null
+            displayedSources = emptyList()
+            return
+        }
         runSourceSearch(curDetail, null, null)
     }
 
@@ -644,7 +664,10 @@ fun DetailScreen(
                                         )
                                     }
 
-                                    // Bouton principal blanc pleine largeur façon Netflix
+                                    // Bouton principal blanc pleine largeur façon Netflix (ou bandeau "Pas encore sorti")
+                                    val titleRelease = remember(curDetail) {
+                                        ReleaseAvailabilityEvaluator.evaluateTitle(curDetail)
+                                    }
                                     val isMovie = curDetail.item.mediaType == MediaType.MOVIE
                                     val primaryEp = selectedEpisode ?: episodes.firstOrNull()
                                     val hasResume = !isMovie && latestShowProgress != null
@@ -661,32 +684,61 @@ fun DetailScreen(
                                             .padding(top = 4.dp),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Button(
-                                            onClick = {
-                                                if (isMovie) {
-                                                    openSourcesForMovie(curDetail)
-                                                } else if (primaryEp != null) {
-                                                    openSourcesForEpisode(curDetail, primaryEp)
-                                                }
-                                            },
-                                            enabled = isMovie || primaryEp != null,
-                                            modifier = Modifier.weight(1f),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = Color.White,
-                                                contentColor = Color.Black
-                                            ),
-                                            shape = RoundedCornerShape(8.dp),
-                                            contentPadding = PaddingValues(vertical = 12.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(21.dp))
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                text = primaryLabel,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 14.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                        if (titleRelease.state == ReleaseState.NOT_YET_RELEASED) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color(0x1EFFFFFF))
+                                                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(8.dp))
+                                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Schedule,
+                                                    contentDescription = null,
+                                                    tint = GemioColors.AmberWarn,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = titleRelease.formattedDateFr?.let { "Sortie le $it" }
+                                                        ?: "Pas encore sorti",
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    if (isMovie) {
+                                                        openSourcesForMovie(curDetail)
+                                                    } else if (primaryEp != null) {
+                                                        openSourcesForEpisode(curDetail, primaryEp)
+                                                    }
+                                                },
+                                                enabled = isMovie || primaryEp != null,
+                                                modifier = Modifier.weight(1f),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color.White,
+                                                    contentColor = Color.Black
+                                                ),
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(vertical = 12.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(21.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    text = primaryLabel,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 14.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
 
                                         OutlinedButton(
@@ -711,6 +763,44 @@ fun DetailScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 13.sp
                                             )
+                                        }
+                                    }
+
+                                    // Bandeau explicatif clair si le titre n'est pas encore sorti
+                                    if (titleRelease.state == ReleaseState.NOT_YET_RELEASED) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(Color(0xFF16161F))
+                                                .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(14.dp))
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Schedule,
+                                                contentDescription = null,
+                                                tint = GemioColors.AmberWarn,
+                                                modifier = Modifier
+                                                    .padding(top = 2.dp)
+                                                    .size(19.dp)
+                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                Text(
+                                                    text = titleRelease.bannerTitle.orEmpty(),
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.sp
+                                                )
+                                                Text(
+                                                    text = titleRelease.bannerSubtitle.orEmpty(),
+                                                    color = GemioColors.TextSecondary,
+                                                    fontSize = 12.5.sp,
+                                                    lineHeight = 18.sp
+                                                )
+                                            }
                                         }
                                     }
 
@@ -1004,8 +1094,14 @@ fun DetailScreen(
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
+                                                    val isFutureEp = ReleaseAvailabilityEvaluator.isFutureIsoDate(ep.airDate)
                                                     val epMeta = listOfNotNull(
-                                                        ep.runtimeMinutes?.takeIf { it > 0 }?.let { "${it} min" },
+                                                        if (isFutureEp) {
+                                                            ReleaseAvailabilityEvaluator.formatIsoDateFr(ep.airDate, shortMonth = true)
+                                                                ?.let { "Sort le $it" } ?: "À venir"
+                                                        } else {
+                                                            ep.runtimeMinutes?.takeIf { it > 0 }?.let { "${it} min" }
+                                                        },
                                                         if (ep.absoluteEpisodeNumber != null && ep.absoluteEpisodeNumber != ep.episodeNumber) {
                                                             "Ép. ${ep.absoluteEpisodeNumber}"
                                                         } else null
@@ -1013,8 +1109,9 @@ fun DetailScreen(
                                                     if (epMeta.isNotBlank()) {
                                                         Text(
                                                             text = epMeta,
-                                                            color = GemioColors.TextMuted,
-                                                            fontSize = 12.sp
+                                                            color = if (isFutureEp) GemioColors.AmberWarn else GemioColors.TextMuted,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = if (isFutureEp) FontWeight.SemiBold else FontWeight.Normal
                                                         )
                                                     }
                                                 }
@@ -1182,6 +1279,21 @@ fun DetailScreen(
                             }
                             HorizontalDivider(color = Color(0x16FFFFFF), thickness = 1.dp)
 
+                            val activeRelease = remember(curDetail, activeEp) {
+                                if (curDetail.item.mediaType == MediaType.MOVIE) {
+                                    ReleaseAvailabilityEvaluator.evaluateTitle(curDetail)
+                                } else {
+                                    ReleaseAvailabilityEvaluator.evaluateEpisode(activeEp, curDetail)
+                                }
+                            }
+                            val qualityWarning = remember(activeRelease, curDetail.item.mediaType, displayedSources) {
+                                ReleaseAvailabilityEvaluator.buildRecentQualityWarning(
+                                    availability = activeRelease,
+                                    mediaType = curDetail.item.mediaType,
+                                    displayedSources = displayedSources
+                                )
+                            }
+
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(top = 14.dp, bottom = if (isTv) 44.dp else 56.dp),
@@ -1331,8 +1443,41 @@ fun DetailScreen(
                                     }
                                 }
 
-                                // Liste des sources
-                                if (searchingSources) {
+                                // Liste des sources (ou messages dédiés si non sorti / sorti récemment)
+                                if (activeRelease.state == ReleaseState.NOT_YET_RELEASED) {
+                                    item(key = "sources_not_released") {
+                                        ContentSurfaceCard(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = pad)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Schedule,
+                                                    contentDescription = null,
+                                                    tint = GemioColors.AmberWarn,
+                                                    modifier = Modifier.size(34.dp)
+                                                )
+                                                Text(
+                                                    text = activeRelease.emptySourcesTitle.orEmpty(),
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 16.sp,
+                                                    color = Color.White
+                                                )
+                                                Text(
+                                                    text = activeRelease.emptySourcesBody.orEmpty(),
+                                                    color = GemioColors.TextSecondary,
+                                                    fontSize = 13.sp,
+                                                    lineHeight = 19.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else if (searchingSources) {
                                     item(key = "sources_loading") {
                                         Box(
                                             modifier = Modifier
@@ -1355,27 +1500,107 @@ fun DetailScreen(
                                     }
                                 } else if (displayedSources.isEmpty()) {
                                     item(key = "sources_empty") {
-                                        ContentSurfaceCard(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = pad)
-                                        ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                Text("Aucune source pour ce filtre", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Color.White)
-                                                Text(
-                                                    "Essayez « Tout afficher » (certains titres ne précisent pas la langue dans le nom de fichier).",
-                                                    color = GemioColors.TextSecondary,
-                                                    fontSize = 13.sp,
-                                                    lineHeight = 19.sp
-                                                )
-                                                LiquidGlassButton(onClick = { filterMode = StreamFilterMode.SHOW_EVERYTHING }) {
-                                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
-                                                    Text("Tout afficher", color = Color.White, fontSize = 13.sp)
+                                        if (activeRelease.state == ReleaseState.RECENTLY_RELEASED) {
+                                            ContentSurfaceCard(
+                                                borderColor = GemioColors.AmberWarn.copy(alpha = 0.35f),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = pad)
+                                            ) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.Schedule,
+                                                            contentDescription = null,
+                                                            tint = GemioColors.AmberWarn,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                        Text(
+                                                            text = activeRelease.emptySourcesTitle.orEmpty(),
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 15.sp,
+                                                            color = Color.White
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = activeRelease.emptySourcesBody.orEmpty(),
+                                                        color = GemioColors.TextSecondary,
+                                                        fontSize = 13.sp,
+                                                        lineHeight = 19.sp
+                                                    )
+                                                    val rawCount = searchResult?.allRawSources?.size ?: 0
+                                                    if (rawCount > 0 && filterMode != StreamFilterMode.SHOW_EVERYTHING) {
+                                                        LiquidGlassButton(onClick = { filterMode = StreamFilterMode.SHOW_EVERYTHING }) {
+                                                            Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                                            Text("Voir toutes les pistes ($rawCount)", color = Color.White, fontSize = 13.sp)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            ContentSurfaceCard(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = pad)
+                                            ) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                    Text("Aucune source pour ce filtre", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Color.White)
+                                                    Text(
+                                                        "Essayez « Tout afficher » (certains titres ne précisent pas la langue dans le nom de fichier).",
+                                                        color = GemioColors.TextSecondary,
+                                                        fontSize = 13.sp,
+                                                        lineHeight = 19.sp
+                                                    )
+                                                    LiquidGlassButton(onClick = { filterMode = StreamFilterMode.SHOW_EVERYTHING }) {
+                                                        Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                                        Text("Tout afficher", color = Color.White, fontSize = 13.sp)
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 } else {
+                                    if (qualityWarning != null) {
+                                        item(key = "sources_recent_quality_warning") {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = pad)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(GemioColors.AmberWarn.copy(alpha = 0.11f))
+                                                    .border(1.dp, GemioColors.AmberWarn.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.Top,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.WarningAmber,
+                                                    contentDescription = null,
+                                                    tint = GemioColors.AmberWarn,
+                                                    modifier = Modifier
+                                                        .padding(top = 2.dp)
+                                                        .size(19.dp)
+                                                )
+                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    Text(
+                                                        text = qualityWarning.title,
+                                                        color = Color(0xFFFFE07D),
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 13.5.sp
+                                                    )
+                                                    Text(
+                                                        text = qualityWarning.body,
+                                                        color = Color(0xCCFFFFFF),
+                                                        fontSize = 12.5.sp,
+                                                        lineHeight = 18.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     items(displayedSources, key = { it.id }) { source ->
                                         StreamSourceCard(
                                             source = source,
