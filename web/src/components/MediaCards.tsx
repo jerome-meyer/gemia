@@ -26,7 +26,7 @@ import { FluidGlassSheet } from './FluidGlassSheet.tsx';
 export function PosterCard({
   item,
   onClick,
-  widthClass = 'w-[132px] sm:w-[152px] lg:w-[164px]',
+  widthClass = 'w-[142px] sm:w-[168px] md:w-[184px] lg:w-[206px] xl:w-[220px]',
 }: {
   item: MediaItem;
   onClick: () => void;
@@ -39,7 +39,7 @@ export function PosterCard({
       onClick={onClick}
       className={`fluid-press group shrink-0 text-left ${widthClass}`}
     >
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-[10px] bg-[#18181e] ring-1 ring-white/10 transition-all duration-200 group-hover:scale-[1.035] group-hover:ring-white/30 group-hover:shadow-[0_14px_30px_rgba(0,0,0,0.75)]">
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-[12px] bg-[#18181e] ring-1 ring-white/10 transition-all duration-200 group-hover:scale-[1.035] group-hover:ring-white/30 group-hover:shadow-[0_14px_30px_rgba(0,0,0,0.75)]">
         {posterUrl ? (
           <img
             src={posterUrl}
@@ -50,24 +50,24 @@ export function PosterCard({
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-b from-[#2c2c2e] to-[#141416] p-3 text-center">
             <Film className="h-6 w-6 text-white/35" />
-            <span className="line-clamp-3 text-[0.72rem] font-medium text-white/60">
+            <span className="line-clamp-3 text-[0.76rem] font-medium text-white/60">
               {item.title}
             </span>
           </div>
         )}
 
         {item.voteAverage > 0 && (
-          <div className="absolute right-2 top-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[0.68rem] font-semibold text-white backdrop-blur-md">
+          <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[0.72rem] font-semibold text-white backdrop-blur-md">
             <Star className="h-2.5 w-2.5 fill-[#ffd60a] text-[#ffd60a]" />
             <span>{item.voteAverage.toFixed(1)}</span>
           </div>
         )}
       </div>
 
-      <div className="mt-2 truncate text-[0.84rem] font-semibold tracking-[-0.01em] text-white/95">
+      <div className="mt-2.5 truncate text-[0.88rem] lg:text-[0.94rem] font-semibold tracking-[-0.01em] text-white/95">
         {item.title}
       </div>
-      <div className="mt-0.5 text-[0.72rem] text-white/50">
+      <div className="mt-0.5 text-[0.74rem] lg:text-[0.78rem] text-white/50">
         {mediaTypeLabel(item.mediaType)}
         {item.releaseYear ? ` · ${item.releaseYear}` : ''}
       </div>
@@ -84,7 +84,7 @@ export function ContinueWatchingCard({
   entry,
   onClick,
   onRemove,
-  widthClass = 'w-[248px] sm:w-[276px]',
+  widthClass = 'w-[256px] sm:w-[292px] lg:w-[328px]',
 }: {
   entry: WatchProgressEntry;
   onClick: () => void;

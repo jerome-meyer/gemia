@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bookmark,
   Check,
@@ -69,6 +70,7 @@ export function HomeScreen({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [heroIdx, setHeroIdx] = useState(0);
+  const [heroDir, setHeroDir] = useState<1 | -1>(1);
   const [heroHovered, setHeroHovered] = useState(false);
 
   const hasTmdb = Boolean(settings.tmdbApiKey.trim());
@@ -119,14 +121,36 @@ export function HomeScreen({
     if (heroItems.length <= 1 || heroHovered) return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     const id = window.setInterval(() => {
+      setHeroDir(1);
       setHeroIdx((prev) => (prev + 1) % heroItems.length);
     }, 9000);
     return () => window.clearInterval(id);
   }, [heroHovered, heroItems.length]);
 
+  // Précharge discrètement les affiches suivante et précédente pour une transition 0 latence
+  useEffect(() => {
+    if (heroItems.length <= 1) return;
+    const nextItem = heroItems[(safeHeroIdx + 1) % heroItems.length];
+    const prevItem = heroItems[(safeHeroIdx - 1 + heroItems.length) % heroItems.length];
+    [nextItem, prevItem].forEach((item) => {
+      const url = item ? tmdbBackdrop(item.backdropPath) : null;
+      if (url) {
+        const img = new Image();
+        img.src = url;
+      }
+    });
+  }, [heroItems, safeHeroIdx]);
+
   const stepHero = (delta: number) => {
     if (heroItems.length <= 1) return;
+    setHeroDir(delta >= 0 ? 1 : -1);
     setHeroIdx((prev) => (prev + delta + heroItems.length) % heroItems.length);
+  };
+
+  const jumpToHero = (targetIdx: number) => {
+    if (targetIdx === safeHeroIdx) return;
+    setHeroDir(targetIdx > safeHeroIdx ? 1 : -1);
+    setHeroIdx(targetIdx);
   };
 
   const handleShuffleCatalog = () => {
@@ -160,28 +184,35 @@ export function HomeScreen({
           onMouseLeave={() => setHeroHovered(false)}
           className="group/hero relative w-full overflow-hidden bg-[#0e0e13]"
         >
-          <div className="relative min-h-[520px] sm:min-h-[580px] lg:h-[76vh] lg:max-h-[740px] w-full">
-            {heroBackdrop && (
-              <img
-                key={`${hero.mediaType}:${hero.id}`}
-                src={heroBackdrop}
-                alt={hero.title}
-                className="absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-500"
-              />
-            )}
+          <div className="relative min-h-[520px] sm:min-h-[580px] lg:h-[76vh] lg:max-h-[740px] w-full overflow-hidden">
+            <AnimatePresence initial={false} mode="sync" custom={heroDir}>
+              {heroBackdrop && (
+                <motion.img
+                  key={`${hero.mediaType}:${hero.id}`}
+                  src={heroBackdrop}
+                  alt={hero.title}
+                  custom={heroDir}
+                  initial={{ opacity: 0, x: heroDir * 42, scale: 1.045 }}
+                  animate={{ opacity: 1, x: 0, scale: 1 }}
+                  exit={{ opacity: 0, x: heroDir * -32, scale: 1.015 }}
+                  transition={{ duration: 0.62, ease: [0.22, 1, 0.36, 1] }}
+                  className="absolute inset-0 h-full w-full object-cover object-center will-change-transform"
+                />
+              )}
+            </AnimatePresence>
 
             {/* Vignettes cinéma asymétriques : lisibilité parfaite à gauche et fondu naturel en bas */}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0b0b0e] via-[#0b0b0e]/45 to-transparent" />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#0b0b0e] via-[#0b0b0e]/70 to-transparent" />
+            <div className="pointer-events-none absolute inset-0 z-[1] bg-gradient-to-t from-[#0b0b0e] via-[#0b0b0e]/45 to-transparent" />
+            <div className="pointer-events-none absolute inset-0 z-[1] bg-gradient-to-r from-[#0b0b0e] via-[#0b0b0e]/70 to-transparent" />
 
-            {/* Flèches discrètes au survol Desktop */}
+            {/* Flèches fluides Desktop */}
             {heroItems.length > 1 && (
               <>
                 <button
                   type="button"
                   onClick={() => stepHero(-1)}
                   aria-label="Affiche précédente"
-                  className="fluid-press hidden md:flex absolute left-4 top-1/2 z-20 h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white border border-white/15 backdrop-blur-md opacity-0 transition-opacity group-hover/hero:opacity-100 focus:opacity-100 hover:bg-black/80"
+                  className="fluid-press hidden md:flex absolute left-4 top-1/2 z-20 h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white border border-white/15 backdrop-blur-md opacity-45 transition-all duration-200 group-hover/hero:opacity-100 focus:opacity-100 hover:scale-105 hover:bg-black/80"
                 >
                   <ChevronLeft className="h-5 w-5" />
                 </button>
@@ -189,16 +220,22 @@ export function HomeScreen({
                   type="button"
                   onClick={() => stepHero(1)}
                   aria-label="Affiche suivante"
-                  className="fluid-press hidden md:flex absolute right-4 top-1/2 z-20 h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white border border-white/15 backdrop-blur-md opacity-0 transition-opacity group-hover/hero:opacity-100 focus:opacity-100 hover:bg-black/80"
+                  className="fluid-press hidden md:flex absolute right-4 top-1/2 z-20 h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white border border-white/15 backdrop-blur-md opacity-45 transition-all duration-200 group-hover/hero:opacity-100 focus:opacity-100 hover:scale-105 hover:bg-black/80"
                 >
                   <ChevronRight className="h-5 w-5" />
                 </button>
               </>
             )}
 
-            {/* Contenu éditorial Hero */}
+            {/* Contenu éditorial Hero animé en douceur */}
             <div className="relative z-10 mx-auto flex h-full min-h-[520px] sm:min-h-[580px] lg:min-h-0 max-w-[1600px] flex-col justify-end px-4 pb-10 pt-28 sm:px-8 md:px-10 md:pb-14">
-              <div className="max-w-2xl space-y-3.5">
+              <motion.div
+                key={`hero-copy:${hero.mediaType}:${hero.id}`}
+                initial={{ opacity: 0, x: heroDir * 28 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.44, ease: [0.22, 1, 0.36, 1] }}
+                className="max-w-2xl space-y-3.5"
+              >
                 <div className="flex flex-wrap items-center gap-2.5 text-[0.78rem] font-bold">
                   {heroRankInTopTen && (
                     <span className="inline-flex items-center gap-1.5 rounded bg-[#E50914] px-2 py-0.5 text-[0.7rem] font-extrabold tracking-wide text-white shadow">
@@ -265,7 +302,7 @@ export function HomeScreen({
                     )}
                   </button>
                 </div>
-              </div>
+              </motion.div>
 
               {/* Indicateurs de slide en bas à droite */}
               {heroItems.length > 1 && (
@@ -274,9 +311,9 @@ export function HomeScreen({
                     <button
                       key={`${item.mediaType}:${item.id}`}
                       type="button"
-                      onClick={() => setHeroIdx(idx)}
+                      onClick={() => jumpToHero(idx)}
                       aria-label={`Afficher ${item.title}`}
-                      className={`h-1 rounded-full transition-all ${
+                      className={`h-1 rounded-full transition-all duration-300 ${
                         idx === safeHeroIdx
                           ? 'w-7 bg-[#E50914]'
                           : 'w-3 bg-white/35 hover:bg-white/60'

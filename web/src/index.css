@@ -48,10 +48,10 @@ p {
 /* Chiffre géant sculpté style Top 10 Netflix */
 .netflix-rank-glyph {
   font-family: "Bebas Neue", Impact, sans-serif;
-  font-size: clamp(6.6rem, 11vw, 9.8rem);
-  line-height: 0.82;
+  font-size: clamp(7.2rem, 12vw, 12.6rem);
+  line-height: 0.8;
   color: #111116;
-  -webkit-text-stroke: 2.5px rgba(255, 255, 255, 0.5);
+  -webkit-text-stroke: 2.5px rgba(255, 255, 255, 0.52);
   paint-order: stroke fill;
   user-select: none;
   filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.85));

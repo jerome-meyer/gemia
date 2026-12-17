@@ -69,7 +69,7 @@ export function HorizontalShelf({
         <div
           ref={scrollerRef}
           onScroll={updateBounds}
-          className={`no-scrollbar flex gap-3.5 overflow-x-auto pb-2 scroll-smooth ${contentClassName}`}
+          className={`no-scrollbar flex gap-4 lg:gap-5 overflow-x-auto pb-2 scroll-smooth ${contentClassName}`}
         >
           {children}
         </div>

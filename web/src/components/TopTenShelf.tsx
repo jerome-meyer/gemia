@@ -27,21 +27,21 @@ export function TopTenShelf({ title, subtitle, items, onSelect }: TopTenShelfPro
             key={`top10:${item.mediaType}:${item.id}`}
             type="button"
             onClick={() => onSelect(item)}
-            className="fluid-press group relative flex shrink-0 items-end text-left pl-9 sm:pl-12 pr-1 pt-2"
+            className="fluid-press group relative flex shrink-0 items-end text-left pl-10 sm:pl-14 lg:pl-16 pr-2 pt-2"
             aria-label={`Numéro ${rank} : ${item.title}`}
           >
             {/* Chiffre monumental Netflix placé derrière le bord gauche de l'affiche */}
             <span
               aria-hidden="true"
-              className={`netflix-rank-glyph pointer-events-none absolute bottom-7 z-0 ${
-                rank === 10 ? '-left-2 sm:-left-1 tracking-[-0.08em]' : 'left-0 sm:left-1'
+              className={`netflix-rank-glyph pointer-events-none absolute bottom-8 z-0 ${
+                rank === 10 ? '-left-2 sm:-left-1 lg:-left-2 tracking-[-0.09em]' : 'left-0 sm:left-1'
               }`}
             >
               {rank}
             </span>
 
-            <div className="relative z-10 w-[124px] sm:w-[144px] lg:w-[158px]">
-              <div className="relative aspect-[2/3] w-full overflow-hidden rounded-[10px] bg-[#18181e] ring-1 ring-white/14 shadow-[0_14px_30px_rgba(0,0,0,0.75)] transition-all duration-200 group-hover:scale-[1.035] group-hover:ring-white/35">
+            <div className="relative z-10 w-[140px] sm:w-[168px] md:w-[186px] lg:w-[214px] xl:w-[228px]">
+              <div className="relative aspect-[2/3] w-full overflow-hidden rounded-[12px] bg-[#18181e] ring-1 ring-white/14 shadow-[0_14px_30px_rgba(0,0,0,0.75)] transition-all duration-200 group-hover:scale-[1.035] group-hover:ring-white/35">
                 {poster ? (
                   <img
                     src={poster}
@@ -52,24 +52,24 @@ export function TopTenShelf({ title, subtitle, items, onSelect }: TopTenShelfPro
                 ) : (
                   <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#1e1e26] p-3 text-center">
                     <Film className="h-6 w-6 text-white/35" />
-                    <span className="line-clamp-3 text-[0.74rem] font-semibold text-white/70">
+                    <span className="line-clamp-3 text-[0.78rem] font-semibold text-white/70">
                       {item.title}
                     </span>
                   </div>
                 )}
 
-                <span className="absolute left-2 top-2 rounded bg-[#E50914] px-1.5 py-0.5 text-[0.62rem] font-extrabold tracking-wide text-white shadow">
+                <span className="absolute left-2.5 top-2.5 rounded bg-[#E50914] px-2 py-0.5 text-[0.66rem] font-extrabold tracking-wide text-white shadow">
                   TOP {rank}
                 </span>
 
                 {item.voteAverage > 0 && (
-                  <div className="absolute right-2 top-2 flex items-center gap-1 rounded bg-black/75 px-1.5 py-0.5 text-[0.68rem] font-bold text-white backdrop-blur-md">
-                    <Star className="h-2.5 w-2.5 fill-[#f5c518] text-[#f5c518]" />
+                  <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 text-[0.72rem] font-bold text-white backdrop-blur-md">
+                    <Star className="h-3 w-3 fill-[#f5c518] text-[#f5c518]" />
                     <span>{item.voteAverage.toFixed(1)}</span>
                   </div>
                 )}
               </div>
-              <div className="mt-2 truncate text-[0.82rem] font-semibold text-white/92">
+              <div className="mt-2.5 truncate text-[0.88rem] lg:text-[0.94rem] font-semibold text-white/92">
                 {item.title}
               </div>
             </div>
