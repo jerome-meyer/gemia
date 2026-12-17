@@ -91,7 +91,9 @@ import com.gemio.app.domain.model.ProviderFilter
 import com.gemio.app.domain.model.ResolvedPlayback
 import com.gemio.app.domain.model.StreamFilterMode
 import com.gemio.app.domain.model.StreamSource
+import com.gemio.app.domain.model.TrailerVideo
 import com.gemio.app.ui.components.StreamSourceCard
+import com.gemio.app.ui.components.YoutubeTrailerCard
 import com.gemio.app.ui.screens.player.FallbackPlayerDialog
 import com.gemio.app.ui.screens.player.PlayerActivity
 import com.gemio.app.ui.theme.ContentSurfaceCard
@@ -141,6 +143,7 @@ fun DetailScreen(
     var episodes by remember { mutableStateOf<List<EpisodeItem>>(emptyList()) }
     var loadingEpisodes by remember { mutableStateOf(false) }
     var selectedEpisode by remember { mutableStateOf<EpisodeItem?>(null) }
+    var trailer by remember { mutableStateOf<TrailerVideo?>(null) }
     var seasonDropdownExpanded by remember { mutableStateOf(false) }
     var overviewExpanded by remember { mutableStateOf(false) }
 
@@ -276,6 +279,26 @@ fun DetailScreen(
             detailError = err.message ?: "Impossible de charger la fiche"
         }
         loadingDetail = false
+    }
+
+    // Bande-annonce YouTube intégrée (film ou par saison pour séries / animés)
+    LaunchedEffect(detail, selectedSeason, settings?.tmdbApiKey) {
+        val curDetail = detail ?: return@LaunchedEffect
+        val key = settings?.tmdbApiKey.orEmpty()
+        if (key.isBlank()) {
+            trailer = null
+            return@LaunchedEffect
+        }
+        trailer = null
+        val targetSeason = if (curDetail.item.mediaType == MediaType.MOVIE) null else selectedSeason
+        trailer = runCatching {
+            container.tmdbApi.getTrailerVideo(
+                apiKey = key,
+                tmdbId = curDetail.item.id,
+                mediaType = curDetail.item.mediaType,
+                seasonNumber = targetSeason
+            )
+        }.getOrNull()
     }
 
     // Au retour du lecteur : si « Épisode suivant » n'a pas trouvé le même fournisseur, ouvre directement la page Sources de l'épisode suivant
@@ -707,6 +730,26 @@ fun DetailScreen(
                                 }
                             }
 
+                            // 2b. Bande-annonce YouTube intégrée pour les films (avant la page Sources)
+                            if (curDetail.item.mediaType == MediaType.MOVIE && trailer != null) {
+                                item(key = "movie_trailer_${trailer!!.youtubeKey}") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 20.dp)
+                                    ) {
+                                        HorizontalDivider(color = Color(0x18FFFFFF), thickness = 1.dp)
+                                        Spacer(Modifier.height(16.dp))
+                                        YoutubeTrailerCard(
+                                            trailer = trailer!!,
+                                            sectionLabel = "Bande-annonce",
+                                            fallbackBackdropUrl = curDetail.item.backdropUrl,
+                                            modifier = Modifier.padding(horizontal = pad)
+                                        )
+                                    }
+                                }
+                            }
+
                             // 3. Section Épisodes pure façon Netflix (UNIQUEMENT pour Séries & Animés)
                             if (curDetail.seasons.isNotEmpty()) {
                                 item(key = "episodes_section_header") {
@@ -809,6 +852,23 @@ fun DetailScreen(
                                             )
                                         }
                                         Spacer(Modifier.height(8.dp))
+                                    }
+                                }
+
+                                // Bande-annonce YouTube intégrée de la saison (ou unique saison) visible avant d'ouvrir les sources
+                                val seasonTrailer = trailer
+                                if (seasonTrailer != null) {
+                                    item(key = "season_trailer_${selectedSeason}_${seasonTrailer.youtubeKey}") {
+                                        YoutubeTrailerCard(
+                                            trailer = seasonTrailer,
+                                            sectionLabel = if (curDetail.seasons.size > 1 && seasonTrailer.isSeasonSpecific) {
+                                                "Bande-annonce · Saison $selectedSeason"
+                                            } else {
+                                                "Bande-annonce"
+                                            },
+                                            fallbackBackdropUrl = curDetail.item.backdropUrl,
+                                            modifier = Modifier.padding(horizontal = pad, vertical = 10.dp)
+                                        )
                                     }
                                 }
 

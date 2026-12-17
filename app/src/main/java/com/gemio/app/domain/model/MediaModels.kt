@@ -55,6 +55,15 @@ data class SeasonSummary(
     val posterPath: String? = null
 )
 
+data class TrailerVideo(
+    val youtubeKey: String,
+    val name: String,
+    val language: String? = null,
+    val official: Boolean = false,
+    val isSeasonSpecific: Boolean = false,
+    val seasonNumber: Int? = null
+)
+
 data class EpisodeItem(
     val seasonNumber: Int,
     val episodeNumber: Int,

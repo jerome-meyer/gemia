@@ -23,6 +23,15 @@ export interface SeasonSummary {
   posterPath: string | null;
 }
 
+export interface TrailerVideo {
+  youtubeKey: string;
+  name: string;
+  language: string | null;
+  official: boolean;
+  isSeasonSpecific: boolean;
+  seasonNumber: number | null;
+}
+
 export interface EpisodeItem {
   seasonNumber: number;
   episodeNumber: number;

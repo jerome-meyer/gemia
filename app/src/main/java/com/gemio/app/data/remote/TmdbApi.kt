@@ -6,6 +6,7 @@ import com.gemio.app.domain.model.MediaDetail
 import com.gemio.app.domain.model.MediaItem
 import com.gemio.app.domain.model.MediaType
 import com.gemio.app.domain.model.SeasonSummary
+import com.gemio.app.domain.model.TrailerVideo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -96,6 +97,21 @@ private data class TmdbEpisodeDto(
     val runtime: Int? = null
 )
 
+@Serializable
+private data class TmdbVideosResponse(
+    val results: List<TmdbVideoDto> = emptyList()
+)
+
+@Serializable
+private data class TmdbVideoDto(
+    val key: String = "",
+    val name: String = "",
+    val site: String = "",
+    val type: String = "",
+    val official: Boolean = false,
+    @SerialName("iso_639_1") val iso6391: String? = null
+)
+
 class TmdbApi(
     private val client: OkHttpClient,
     private val animeMetadataClient: AnimeMetadataClient = AnimeMetadataClient(client)
@@ -110,6 +126,8 @@ class TmdbApi(
     private val json = NetworkModule.json
     private val remappedPlans = ConcurrentHashMap<Int, RemappedSeriesPlan>()
     private val cachedTmdbEpisodes = ConcurrentHashMap<Int, List<TmdbEpisodeDto>>()
+    private val cachedTrailers = ConcurrentHashMap<String, TrailerVideo>()
+    private val missingTrailerKeys = ConcurrentHashMap.newKeySet<String>()
 
     private fun buildRequest(apiKey: String, path: String, params: Map<String, String> = emptyMap()): Request {
         val trimmed = apiKey.trim()
@@ -494,6 +512,89 @@ class TmdbApi(
             voteAverage = voteAverage,
             genreIds = genreIds,
             originalLanguage = originalLanguage
+        )
+    }
+
+    suspend fun getTrailerVideo(
+        apiKey: String,
+        tmdbId: Int,
+        mediaType: MediaType,
+        seasonNumber: Int? = null
+    ): TrailerVideo? {
+        if (apiKey.isBlank()) return null
+        val effectiveSeason = if (mediaType == MediaType.MOVIE) null else (seasonNumber ?: 1)
+        val cacheKey = "${mediaType.name}:$tmdbId:s${effectiveSeason ?: 0}"
+        cachedTrailers[cacheKey]?.let { return it }
+        if (cacheKey in missingTrailerKeys) return null
+
+        val params = mapOf("include_video_language" to "fr,en,ja,null")
+
+        if (mediaType == MediaType.MOVIE) {
+            val picked = runCatching {
+                val raw = executeString(buildRequest(apiKey, "movie/$tmdbId/videos", params))
+                pickBestYoutubeVideo(json.decodeFromString<TmdbVideosResponse>(raw).results, false, null)
+            }.getOrNull()
+            if (picked != null) cachedTrailers[cacheKey] = picked else missingTrailerKeys.add(cacheKey)
+            return picked
+        }
+
+        // Séries & Animés : d'abord la bande-annonce dédiée de la saison sélectionnée
+        if (effectiveSeason != null && effectiveSeason > 0) {
+            val seasonPick = runCatching {
+                val raw = executeString(buildRequest(apiKey, "tv/$tmdbId/season/$effectiveSeason/videos", params))
+                pickBestYoutubeVideo(json.decodeFromString<TmdbVideosResponse>(raw).results, true, effectiveSeason)
+            }.getOrNull()
+            if (seasonPick != null) {
+                cachedTrailers[cacheKey] = seasonPick
+                return seasonPick
+            }
+        }
+
+        // Fallback : bande-annonce globale de la série / animé
+        val showPick = runCatching {
+            val raw = executeString(buildRequest(apiKey, "tv/$tmdbId/videos", params))
+            pickBestYoutubeVideo(json.decodeFromString<TmdbVideosResponse>(raw).results, false, effectiveSeason)
+        }.getOrNull()
+        if (showPick != null) cachedTrailers[cacheKey] = showPick else missingTrailerKeys.add(cacheKey)
+        return showPick
+    }
+
+    private fun pickBestYoutubeVideo(
+        videos: List<TmdbVideoDto>,
+        isSeasonSpecific: Boolean,
+        seasonNumber: Int?
+    ): TrailerVideo? {
+        val candidates = videos.filter {
+            it.site.equals("YouTube", ignoreCase = true) && it.key.isNotBlank()
+        }
+        if (candidates.isEmpty()) return null
+
+        val best = candidates.maxByOrNull { v ->
+            var pts = 0
+            pts += when (v.type.lowercase()) {
+                "trailer" -> 100
+                "teaser" -> 60
+                "opening credits" -> 40
+                "clip" -> 20
+                else -> 5
+            }
+            pts += when (v.iso6391?.lowercase()) {
+                "fr" -> 50
+                "en" -> 30
+                "ja" -> 20
+                else -> 5
+            }
+            if (v.official) pts += 25
+            pts
+        } ?: return null
+
+        return TrailerVideo(
+            youtubeKey = best.key.trim(),
+            name = best.name.trim().ifBlank { "Bande-annonce" },
+            language = best.iso6391?.lowercase(),
+            official = best.official,
+            isSeasonSpecific = isSeasonSpecific,
+            seasonNumber = seasonNumber
         )
     }
 }

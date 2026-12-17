@@ -16,8 +16,9 @@ import {
   searchAllSources,
   type SourceSearchResult,
 } from '../api/orchestrator.ts';
-import { getMediaDetail, getSeasonEpisodes } from '../api/tmdb.ts';
+import { getMediaDetail, getSeasonEpisodes, getTrailerVideo } from '../api/tmdb.ts';
 import { StreamSourceCard } from '../components/MediaCards.tsx';
+import { YoutubeTrailerCard } from '../components/YoutubeTrailerCard.tsx';
 import { DEMO_DETAIL, DEMO_PLAYBACK, DEMO_SOURCES } from '../data/demoData.ts';
 import { launchIosExternalPlayer } from '../engine/iosPlayers.ts';
 import { MAX_DISPLAYED_SOURCES, rankAndFilterStreams } from '../engine/streamRanker.ts';
@@ -37,6 +38,7 @@ import {
   type StreamFilterMode,
   type StreamSource,
   type StremioAddonConfig,
+  type TrailerVideo,
   type WatchProgressEntry,
 } from '../types/models.ts';
 
@@ -103,13 +105,14 @@ export function DetailScreen({
   );
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
+  const [trailer, setTrailer] = useState<TrailerVideo | null>(null);
   const [selectedEpisode, setSelectedEpisode] = useState<number>(
     initialEpisode ?? latestShowProgress?.episode ?? 1,
   );
 
   // Vue 2 dédiée « Sources » : ne s'ouvre qu'au clic sur un épisode ou sur « Voir les sources » d'un film
   const [showSourcesPage, setShowSourcesPage] = useState<boolean>(
-    () => Boolean(externalNotice) || demoMode,
+    () => Boolean(externalNotice),
   );
   const [seasonMenuOpen, setSeasonMenuOpen] = useState(false);
 
@@ -211,6 +214,47 @@ export function DetailScreen({
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoadingEpisodes(false);
+      });
+
+    return () => controller.abort();
+  }, [demoMode, detail, selectedSeason, settings.tmdbApiKey]);
+
+  // Chargement de la bande-annonce YouTube (film ou par saison pour séries/animés)
+  useEffect(() => {
+    if (!detail) return;
+    if (demoMode) {
+      setTrailer({
+        youtubeKey: 'Way9Dexny3w',
+        name:
+          detail.item.mediaType === 'MOVIE'
+            ? `Bande-annonce officielle — ${detail.item.title}`
+            : `Bande-annonce Saison ${selectedSeason} — ${detail.item.title}`,
+        language: 'fr',
+        official: true,
+        isSeasonSpecific: detail.item.mediaType !== 'MOVIE',
+        seasonNumber: detail.item.mediaType === 'MOVIE' ? null : selectedSeason,
+      });
+      return;
+    }
+    if (!settings.tmdbApiKey.trim()) {
+      setTrailer(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setTrailer(null);
+    getTrailerVideo(
+      settings.tmdbApiKey,
+      detail.item.id,
+      detail.item.mediaType,
+      detail.item.mediaType === 'MOVIE' ? null : selectedSeason,
+      controller.signal,
+    )
+      .then((vid) => {
+        if (!controller.signal.aborted) setTrailer(vid);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setTrailer(null);
       });
 
     return () => controller.abort();
@@ -733,6 +777,17 @@ export function DetailScreen({
             </p>
           )}
 
+          {/* Bande-annonce YouTube intégrée pour les films */}
+          {detail && !isSeries && trailer && (
+            <section className="mt-7 border-t border-white/[0.1] pt-6">
+              <YoutubeTrailerCard
+                trailer={trailer}
+                sectionLabel="Bande-annonce"
+                fallbackBackdrop={backdrop}
+              />
+            </section>
+          )}
+
           {errorBanner && (
             <div className="mt-5 rounded-2xl bg-[#ff453a]/15 border border-[#ff453a]/30 px-4 py-3 text-[0.84rem] text-[#ff938c]">
               {errorBanner}
@@ -813,6 +868,21 @@ export function DetailScreen({
                   pour voir ses sources
                 </span>
               </div>
+
+              {/* Bande-annonce YouTube intégrée de la saison sélectionnée (visible avant d'aller sur les sources) */}
+              {trailer && (
+                <div className="mb-6">
+                  <YoutubeTrailerCard
+                    trailer={trailer}
+                    sectionLabel={
+                      detail.seasons.length > 1 && trailer.isSeasonSpecific
+                        ? `Bande-annonce · Saison ${selectedSeason}`
+                        : 'Bande-annonce'
+                    }
+                    fallbackBackdrop={backdrop}
+                  />
+                </div>
+              )}
 
               {loadingEpisodes ? (
                 <div className="flex items-center justify-center py-14">

@@ -4,6 +4,7 @@ import type {
   MediaItem,
   MediaType,
   SeasonSummary,
+  TrailerVideo,
 } from '../types/models.ts';
 import {
   getCinemetaSeries,
@@ -449,4 +450,122 @@ export async function getSeasonEpisodes(
     airDate: ep.air_date ?? null,
     runtimeMinutes: ep.runtime ?? null,
   }));
+}
+
+interface TmdbVideoDto {
+  key?: string;
+  name?: string;
+  site?: string;
+  type?: string;
+  official?: boolean;
+  iso_639_1?: string;
+}
+
+const trailerCache = new Map<string, TrailerVideo | null>();
+
+export function pickBestYoutubeVideo(
+  videos: TmdbVideoDto[],
+  isSeasonSpecific: boolean,
+  seasonNumber: number | null,
+): TrailerVideo | null {
+  const yt = videos.filter(
+    (v) => v.site?.toLowerCase() === 'youtube' && Boolean(v.key?.trim()),
+  );
+  if (yt.length === 0) return null;
+
+  const score = (v: TmdbVideoDto): number => {
+    let pts = 0;
+    const type = (v.type ?? '').toLowerCase();
+    if (type === 'trailer') pts += 100;
+    else if (type === 'teaser') pts += 60;
+    else if (type === 'opening credits') pts += 40;
+    else if (type === 'clip') pts += 20;
+    else pts += 5;
+
+    const lang = (v.iso_639_1 ?? '').toLowerCase();
+    if (lang === 'fr') pts += 50;
+    else if (lang === 'en') pts += 30;
+    else if (lang === 'ja') pts += 20;
+    else pts += 5;
+
+    if (v.official) pts += 25;
+    return pts;
+  };
+
+  const best = [...yt].sort((a, b) => score(b) - score(a))[0];
+  if (!best?.key) return null;
+  return {
+    youtubeKey: best.key.trim(),
+    name: best.name?.trim() || 'Bande-annonce',
+    language: best.iso_639_1?.toLowerCase() || null,
+    official: Boolean(best.official),
+    isSeasonSpecific,
+    seasonNumber,
+  };
+}
+
+export async function getTrailerVideo(
+  apiKey: string,
+  tmdbId: number,
+  mediaType: MediaType,
+  seasonNumber?: number | null,
+  signal?: AbortSignal,
+): Promise<TrailerVideo | null> {
+  const effectiveSeason = mediaType === 'MOVIE' ? null : (seasonNumber ?? 1);
+  const cacheKey = `${mediaType}:${tmdbId}:s${effectiveSeason ?? 0}`;
+  if (trailerCache.has(cacheKey)) {
+    return trailerCache.get(cacheKey) ?? null;
+  }
+
+  const videoParams = { include_video_language: 'fr,en,ja,null' };
+
+  if (mediaType === 'MOVIE') {
+    try {
+      const data = await tmdbFetch<{ results?: TmdbVideoDto[] }>(
+        apiKey,
+        `movie/${tmdbId}/videos`,
+        videoParams,
+        signal,
+      );
+      const picked = pickBestYoutubeVideo(data.results ?? [], false, null);
+      trailerCache.set(cacheKey, picked);
+      return picked;
+    } catch {
+      return null;
+    }
+  }
+
+  // Série / Animé : d'abord les vidéos spécifiques à la saison sélectionnée
+  if (effectiveSeason != null && effectiveSeason > 0) {
+    try {
+      const seasonData = await tmdbFetch<{ results?: TmdbVideoDto[] }>(
+        apiKey,
+        `tv/${tmdbId}/season/${effectiveSeason}/videos`,
+        videoParams,
+        signal,
+      );
+      const pickedSeason = pickBestYoutubeVideo(seasonData.results ?? [], true, effectiveSeason);
+      if (pickedSeason) {
+        trailerCache.set(cacheKey, pickedSeason);
+        return pickedSeason;
+      }
+    } catch {
+      // Fallback sur les vidéos globales de la série si la saison n'a pas d'entrée dédiée
+    }
+  }
+
+  // Fallback sur la bande-annonce générale de la série
+  try {
+    const showData = await tmdbFetch<{ results?: TmdbVideoDto[] }>(
+      apiKey,
+      `tv/${tmdbId}/videos`,
+      videoParams,
+      signal,
+    );
+    const pickedShow = pickBestYoutubeVideo(showData.results ?? [], false, effectiveSeason);
+    trailerCache.set(cacheKey, pickedShow);
+    return pickedShow;
+  } catch {
+    return null;
+  }
 }

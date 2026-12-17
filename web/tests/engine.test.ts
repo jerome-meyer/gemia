@@ -15,6 +15,7 @@ import {
   resolveCinemetaOffset,
 } from '../src/api/animeMetadata.ts';
 import { buildDemoCatalog } from '../src/api/catalogCurator.ts';
+import { pickBestYoutubeVideo } from '../src/api/tmdb.ts';
 import { parseStream } from '../src/engine/streamParser.ts';
 import { MAX_DISPLAYED_SOURCES, rankAndFilterStreams } from '../src/engine/streamRanker.ts';
 import { buildExternalPlayerScheme } from '../src/engine/iosPlayers.ts';
@@ -311,4 +312,22 @@ test('computeNextEpisodeTarget, findStrictEpisodeVideoFile et pickBestSameProvid
   });
   assert.equal(pickBestSameProviderSource([otherProvider], cur), null);
   assert.equal(pickBestSameProviderSource([otherProvider, sameTeam], cur)?.id, 'same');
+});
+
+test('pickBestYoutubeVideo privilégie Trailer officiel FR sur Teaser et ignore les sites non-YouTube', () => {
+  const picked = pickBestYoutubeVideo(
+    [
+      { site: 'Vimeo', key: '999', type: 'Trailer', official: true, iso_639_1: 'fr', name: 'Vimeo' },
+      { site: 'YouTube', key: 'en_teaser', type: 'Teaser', official: true, iso_639_1: 'en', name: 'Teaser EN' },
+      { site: 'YouTube', key: 'fr_trailer', type: 'Trailer', official: true, iso_639_1: 'fr', name: 'Bande-annonce VF' },
+      { site: 'YouTube', key: 'en_trailer', type: 'Trailer', official: true, iso_639_1: 'en', name: 'Official Trailer' },
+    ],
+    true,
+    2,
+  );
+  assert.ok(picked);
+  assert.equal(picked.youtubeKey, 'fr_trailer');
+  assert.equal(picked.language, 'fr');
+  assert.equal(picked.isSeasonSpecific, true);
+  assert.equal(picked.seasonNumber, 2);
 });
