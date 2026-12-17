@@ -477,20 +477,30 @@ fun LiquidGlassBadge(
 fun LiquidGlassTextField(
     value: String,
     onValueChange: (String) -> Unit,
-    label: String,
+    label: String = "",
     modifier: Modifier = Modifier,
     placeholder: String = "",
     singleLine: Boolean = true,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    leadingIcon: @Composable (() -> Unit)? = null,
     trailingIcon: @Composable (() -> Unit)? = null
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label, color = GemioColors.TextSecondary, fontSize = 13.sp) },
-        placeholder = { Text(placeholder, color = GemioColors.TextMuted, fontSize = 13.sp) },
+        label = if (label.isNotBlank()) {
+            { Text(label, color = GemioColors.TextSecondary, fontSize = 13.sp) }
+        } else {
+            null
+        },
+        placeholder = if (placeholder.isNotBlank()) {
+            { Text(placeholder, color = GemioColors.TextMuted, fontSize = 14.sp) }
+        } else {
+            null
+        },
         singleLine = singleLine,
         visualTransformation = visualTransformation,
+        leadingIcon = leadingIcon,
         trailingIcon = trailingIcon,
         shape = RoundedCornerShape(16.dp),
         colors = OutlinedTextFieldDefaults.colors(

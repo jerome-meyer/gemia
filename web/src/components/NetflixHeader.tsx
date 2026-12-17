@@ -150,7 +150,7 @@ export function NetflixHeader({
                 aria-label="Rechercher un film, une série ou un animé"
                 className="w-full bg-transparent text-[0.85rem] text-white placeholder:text-white/45 focus:outline-none"
               />
-              {searchQuery ? (
+              {searchQuery && (
                 <button
                   type="button"
                   onClick={() => {
@@ -162,10 +162,6 @@ export function NetflixHeader({
                 >
                   <X className="h-4 w-4" />
                 </button>
-              ) : (
-                <kbd className="hidden xl:inline-block rounded bg-white/10 px-1.5 py-0.5 text-[0.66rem] font-semibold text-white/50">
-                  /
-                </kbd>
               )}
             </div>
           </div>

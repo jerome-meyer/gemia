@@ -222,15 +222,19 @@ fun SearchScreen(
                 LiquidGlassTextField(
                     value = query,
                     onValueChange = { query = it },
-                    label = "Film, série, animé…",
-                    placeholder = "Ex : Dune, Breaking Bad, Attack on Titan",
+                    placeholder = "Rechercher un titre…",
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = GemioColors.TextSecondary
+                        )
+                    },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
                             IconButton(onClick = { query = "" }) {
                                 Icon(Icons.Rounded.Clear, contentDescription = "Effacer", tint = GemioColors.TextSecondary)
                             }
-                        } else {
-                            Icon(Icons.Rounded.Search, contentDescription = null, tint = GemioColors.TextSecondary)
                         }
                     },
                     modifier = Modifier
