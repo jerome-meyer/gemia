@@ -1,4 +1,5 @@
 import type { WebPlayerChoice } from '../types/models.ts';
+import { getDesktopBridge } from './desktopBridge.ts';
 
 export type ClientPlatform = 'ios' | 'macos' | 'desktop';
 
@@ -112,9 +113,14 @@ export function launchIosExternalPlayer(
   streamUrl: string,
   title?: string,
 ): void {
+  const desktopBridge = getDesktopBridge();
+  if (desktopBridge && player === 'vlc') {
+    void desktopBridge.playWithVlc({ url: streamUrl, title: title || 'Gemio' });
+    return;
+  }
+
   const platform = detectClientPlatform();
-  // Sur Desktop (Linux / Windows / macOS), les schémas iOS comme vlc-x-callback:// ne sont pas gérés :
-  // pour VLC on télécharge directement une playlist .m3u ouvrable par VLC/MPV/IINA.
+  // Sur Desktop navigateur (hors app native), on télécharge une playlist .m3u ouvrable par VLC/MPV/IINA.
   if (platform !== 'ios' && player === 'vlc') {
     downloadM3uPlaylist(streamUrl, title);
     return;

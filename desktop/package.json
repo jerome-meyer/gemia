@@ -1,0 +1,70 @@
+{
+  "name": "gemio-desktop",
+  "version": "1.6.0",
+  "description": "Gemio — Application Windows native avec lecteur MPV intégré (MKV, 4K HDR, AC3/DTS, reprise auto)",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "icon": "node scripts/generate-icon.mjs",
+    "prepare:web": "node scripts/copy-web-dist.mjs",
+    "start": "electron .",
+    "dist:win": "npm run icon && npm run prepare:web && electron-builder --win nsis portable --x64"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^34.3.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.gemio.desktop",
+    "productName": "Gemio",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "proxyServer.cjs",
+      "mpvController.cjs",
+      "package.json",
+      "assets/icon.png",
+      "assets/icon.ico"
+    ],
+    "extraResources": [
+      {
+        "from": "web-dist",
+        "to": "web-dist",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "resources/mpv",
+        "to": "mpv",
+        "filter": ["**/*"]
+      }
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Gemio",
+      "artifactName": "Gemio-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Gemio-Portable-${version}.exe"
+    }
+  }
+}

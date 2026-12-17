@@ -1,0 +1,149 @@
+name: Build Gemio Windows (.exe)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'desktop/**'
+      - 'web/**'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            web/package-lock.json
+
+      - name: Test & build Gemio Web bundle
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Download bundled MPV x64 for Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ 'User-Agent' = 'gemio-desktop-builder' }
+          if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
+
+          $repos = @(
+            'shinchiro/mpv-winbuild-cmake',
+            'zhongfly/mpv-winbuild'
+          )
+          $asset = $null
+          foreach ($repo in $repos) {
+            try {
+              $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers
+              $asset = $rel.assets | Where-Object {
+                $_.name -match '^mpv-x86_64-\d{8}.*\.7z$' -and $_.name -notmatch 'v3|dev|debug'
+              } | Select-Object -First 1
+              if (-not $asset) {
+                $asset = $rel.assets | Where-Object {
+                  $_.name -match 'mpv-x86_64.*\.7z$' -and $_.name -notmatch 'v3|dev|debug'
+                } | Select-Object -First 1
+              }
+              if ($asset) {
+                Write-Host "Using MPV asset $($asset.name) from $repo"
+                break
+              }
+            } catch {
+              Write-Warning "Failed querying $repo : $_"
+            }
+          }
+          if (-not $asset) {
+            throw "Impossible de trouver une archive MPV Windows x64 (.7z)"
+          }
+
+          $tmpDir = Join-Path $env:RUNNER_TEMP "mpv-dl"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $archivePath = Join-Path $tmpDir $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archivePath -Headers $headers
+
+          $mpvDest = "desktop/resources/mpv"
+          New-Item -ItemType Directory -Force -Path $mpvDest | Out-Null
+          & 7z x $archivePath "-o$mpvDest" -y | Out-Null
+
+          # Si l'archive contient un sous-dossier unique, remonte mpv.exe à la racine de resources/mpv
+          if (-not (Test-Path "$mpvDest/mpv.exe")) {
+            $found = Get-ChildItem -Path $mpvDest -Filter "mpv.exe" -Recurse | Select-Object -First 1
+            if ($found) {
+              $srcDir = $found.DirectoryName
+              Get-ChildItem -Path $srcDir | Move-Item -Destination $mpvDest -Force
+            }
+          }
+          if (-not (Test-Path "$mpvDest/mpv.exe")) {
+            throw "mpv.exe introuvable après extraction dans $mpvDest"
+          }
+          # Supprime les fichiers inutiles volumineux (.pdb, docs) pour alléger l'installeur
+          Get-ChildItem -Path $mpvDest -Recurse -Include *.pdb,*.md,*.txt -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+          Write-Host "MPV prêt dans $mpvDest :"
+          Get-ChildItem -Path $mpvDest | Select-Object Name, Length
+
+      - name: Install desktop dependencies & build Windows .exe
+        working-directory: desktop
+        run: |
+          npm install
+          npm run dist:win
+
+      - name: Upload Windows .exe artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemio-windows-exe
+          path: |
+            desktop/dist/Gemio-Setup-*.exe
+            desktop/dist/Gemio-Portable-*.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (desktop-latest)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path "desktop/dist" -Filter "Gemio-*.exe" -File | Where-Object { $_.Name -notlike "*.blockmap" }
+          if (-not $files) { throw "Aucun exécutable Windows trouvé dans desktop/dist" }
+          $fileArgs = $files | ForEach-Object { $_.FullName }
+
+          $tag = "desktop-latest"
+          $notes = @"
+          ## Gemio Windows Desktop (Lecteur MPV intégré)
+
+          - **Gemio-Setup-*.exe** : installateur Windows complet (crée un raccourci Bureau + Menu Démarrer).
+          - **Gemio-Portable-*.exe** : version portable 1 fichier (double-clic direct, zéro installation).
+
+          ### Inclus
+          - Aucune fenêtre `cmd`, aucun Node.js à installer.
+          - **Lecteur MPV embarqué** : lit nativement MKV, 4K HDR, HEVC, AC3/EAC3/DTS, pistes audio FR/EN/JP et sous-titres ASS/SRT/PGS.
+          - **Reprise de lecture automatique** et **Épisode suivant** (bouton dédié ou touche `Shift+N` dans MPV).
+          - **Secours VLC en 1 clic** sans fichier `.m3u`.
+          "@
+
+          $exists = $true
+          try {
+            gh release view $tag | Out-Null
+          } catch {
+            $exists = $false
+          }
+
+          if ($exists) {
+            gh release upload $tag @fileArgs --clobber
+            gh release edit $tag --title "Gemio Windows Desktop (Dernière version)" --notes $notes
+          } else {
+            gh release create $tag @fileArgs --title "Gemio Windows Desktop (Dernière version)" --notes $notes
+          }

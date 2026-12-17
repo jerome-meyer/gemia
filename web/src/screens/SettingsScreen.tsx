@@ -25,6 +25,7 @@ import {
   TraktFatalPollError,
   type TraktDeviceCode,
 } from '../api/trakt.ts';
+import { isDesktopApp } from '../engine/desktopBridge.ts';
 import {
   detectClientPlatform,
   getPlayersForCurrentPlatform,
@@ -228,6 +229,7 @@ export function SettingsScreen({
     }
   };
 
+  const desktopNative = isDesktopApp();
   const playerOptions: {
     id: WebPlayerChoice;
     name: string;
@@ -236,13 +238,25 @@ export function SettingsScreen({
     appStoreUrl?: string;
   }[] = [
     ...platformPlayers.map((p) => {
-      const isDesktopVlc = platform !== 'ios' && p.id === 'vlc';
+      const isDesktopBrowserVlc = !desktopNative && platform !== 'ios' && p.id === 'vlc';
       return {
         id: p.id as WebPlayerChoice,
-        name: p.name,
-        badge: isDesktopVlc ? 'Playlist .m3u universelle' : p.badge,
-        desc: isDesktopVlc
-          ? 'Télécharge une playlist .m3u ouvrable en un clic par VLC, MPV ou IINA (MKV, AC3, DTS, HDR).'
+        name: desktopNative && p.id === 'default' ? 'Lecteur MPV intégré' : p.name,
+        badge:
+          desktopNative && p.id === 'default'
+            ? 'Recommandé · MKV / 4K / AC3'
+            : desktopNative && p.id === 'vlc'
+              ? 'Lancement direct 1 clic'
+              : isDesktopBrowserVlc
+                ? 'Playlist .m3u universelle'
+                : p.badge,
+        desc:
+          desktopNative && p.id === 'default'
+            ? 'Lecteur natif embarqué : lit MKV, 4K HDR, AC3/EAC3/DTS et sous-titres avec reprise automatique et Épisode suivant.'
+            : desktopNative && p.id === 'vlc'
+              ? 'Ouvre directement VLC installé sur votre PC en un clic, sans fichier .m3u.'
+              : isDesktopBrowserVlc
+                ? 'Télécharge une playlist .m3u ouvrable en un clic par VLC, MPV ou IINA (MKV, AC3, DTS, HDR).'
           : p.description,
         appStoreUrl: platform === 'ios' ? p.appStoreUrl : undefined,
       };
@@ -417,9 +431,11 @@ export function SettingsScreen({
               </h2>
             </div>
             <p className="mt-1 text-[0.78rem] text-white/58">
-              {platform === 'ios'
-                ? 'Lecteur intégré Safari / AirPlay / PiP ou lecteur iOS gratuit (VLC, Outplayer, Infuse).'
-                : 'Lecteur intégré du navigateur ou playlist .m3u pour VLC / MPV / IINA (recommandé pour MKV & audio AC3/DTS).'}
+              {desktopNative
+                ? 'Lecteur MPV embarqué (recommandé : MKV, 4K HDR, AC3/DTS, reprise auto) ou VLC en 1 clic direct sans .m3u.'
+                : platform === 'ios'
+                  ? 'Lecteur intégré Safari / AirPlay / PiP ou lecteur iOS gratuit (VLC, Outplayer, Infuse).'
+                  : 'Lecteur intégré du navigateur ou playlist .m3u pour VLC / MPV / IINA (recommandé pour MKV & audio AC3/DTS).'}
             </p>
 
             <div className="mt-3.5 space-y-2">

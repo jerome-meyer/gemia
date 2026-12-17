@@ -4,12 +4,14 @@ import {
   computeNextEpisodeTarget,
   resolveNextEpisodeSameProvider,
 } from './api/orchestrator.ts';
+import { DesktopPlayerBar } from './components/DesktopPlayerBar.tsx';
 import { FallbackPlayerSheet } from './components/FallbackPlayerSheet.tsx';
 import type { NavTab } from './components/LiquidGlassNav.tsx';
 import { NativeVideoModal } from './components/NativeVideoModal.tsx';
 import { NetflixHeader } from './components/NetflixHeader.tsx';
 import { RecommendModal } from './components/RecommendModal.tsx';
 import { DEMO_DETAIL, DEMO_MOVIES, DEMO_PLAYBACK } from './data/demoData.ts';
+import { getDesktopBridge } from './engine/desktopBridge.ts';
 import { DetailScreen } from './screens/DetailScreen.tsx';
 import { HomeScreen } from './screens/HomeScreen.tsx';
 import { LibraryScreen } from './screens/LibraryScreen.tsx';
@@ -67,6 +69,11 @@ export function App() {
   const [searchShelvesCache, setSearchShelvesCache] = useState<DiscoveryShelf[] | null>(null);
 
   const [nativePlayback, setNativePlayback] = useState<ActivePlaybackContext | null>(null);
+  const [desktopPlayback, setDesktopPlayback] = useState<ActivePlaybackContext | null>(null);
+  const [desktopPosSec, setDesktopPosSec] = useState(0);
+  const [desktopDurSec, setDesktopDurSec] = useState(0);
+  const [desktopStatusMsg, setDesktopStatusMsg] = useState<string | null>(null);
+  const [desktopErrorMsg, setDesktopErrorMsg] = useState<string | null>(null);
   const [resolvingNextEpisode, setResolvingNextEpisode] = useState(false);
   const [detailNotice, setDetailNotice] = useState<string | null>(null);
   const [fallbackPlayback, setFallbackPlayback] = useState<ActivePlaybackContext | null>(() =>
@@ -76,6 +83,11 @@ export function App() {
   );
 
   const savedScrollRef = useRef<number>(0);
+  const desktopPlaybackRef = useRef<ActivePlaybackContext | null>(null);
+  const desktopLastSavedAtRef = useRef<number>(0);
+  const desktopPosRef = useRef<number>(0);
+  const desktopDurRef = useRef<number>(0);
+  desktopPlaybackRef.current = desktopPlayback;
 
   useEffect(() => {
     const initialState: HistoryRouteState = {
@@ -167,20 +179,105 @@ export function App() {
     [activeCategory, activeTab, pushHistory],
   );
 
+  const activePlaybackForNext = desktopPlayback ?? nativePlayback;
   const nextEpisodeTarget = useMemo(
     () =>
       computeNextEpisodeTarget(
-        nativePlayback?.detail ?? null,
-        nativePlayback?.season ?? null,
-        nativePlayback?.episode ?? null,
+        activePlaybackForNext?.detail ?? null,
+        activePlaybackForNext?.season ?? null,
+        activePlaybackForNext?.episode ?? null,
       ),
-    [nativePlayback?.detail, nativePlayback?.episode, nativePlayback?.season],
+    [activePlaybackForNext?.detail, activePlaybackForNext?.episode, activePlaybackForNext?.season],
+  );
+
+  const saveDesktopWatchProgress = useCallback(
+    (ctx: ActivePlaybackContext | null, positionSec: number, durationSec: number) => {
+      if (!ctx?.detail || positionSec <= 2) return;
+      const d = ctx.detail;
+      store.upsertProgress({
+        key: `${d.item.mediaType}:${d.item.id}:${ctx.season ?? 0}:${ctx.episode ?? 0}`,
+        tmdbId: d.item.id,
+        imdbId: d.imdbId,
+        mediaType: d.item.mediaType,
+        title: d.item.title,
+        subtitle: ctx.playback.subtitle,
+        posterPath: d.item.posterPath,
+        backdropPath: d.item.backdropPath,
+        season: ctx.season,
+        episode: ctx.episode,
+        positionSec,
+        durationSec,
+        updatedAt: Date.now(),
+      });
+    },
+    [store],
+  );
+
+  const startPlayback = useCallback(
+    async (
+      playback: ResolvedPlayback,
+      detail: MediaDetail | null,
+      season: number | null,
+      episode: number | null,
+    ) => {
+      const bridge = getDesktopBridge();
+      if (!bridge) {
+        setNativePlayback({ playback, detail, season, episode });
+        return;
+      }
+
+      const startSec = detail
+        ? (() => {
+            const key = `${detail.item.mediaType}:${detail.item.id}:${season ?? 0}:${episode ?? 0}`;
+            const entry = store.progress.find((p) => p.key === key);
+            if (!entry) return 0;
+            if (
+              entry.durationSec > 0 &&
+              (entry.positionSec / entry.durationSec >= 0.95 ||
+                entry.durationSec - entry.positionSec < 30)
+            ) {
+              return 0;
+            }
+            return entry.positionSec;
+          })()
+        : 0;
+      const nextTarget = computeNextEpisodeTarget(detail, season, episode);
+      const ctx: ActivePlaybackContext = { playback, detail, season, episode };
+      setDesktopPlayback(ctx);
+      setDesktopPosSec(startSec);
+      setDesktopDurSec(0);
+      desktopPosRef.current = startSec;
+      desktopDurRef.current = 0;
+      setDesktopStatusMsg('Ouverture de MPV…');
+      setDesktopErrorMsg(null);
+
+      const res = await bridge.playWithMpv({
+        url: playback.streamUrl,
+        title: playback.title,
+        subtitle: playback.subtitle,
+        startSeconds: startSec,
+        nextEpisodeLabel: nextTarget?.code ?? null,
+      });
+      if (!res.ok) {
+        setDesktopStatusMsg(null);
+        setDesktopErrorMsg(res.error || 'Impossible de lancer MPV');
+      } else {
+        setDesktopStatusMsg('Lecture en cours');
+      }
+    },
+    [store.progress],
   );
 
   const handlePlayNextEpisode = useCallback(async () => {
-    if (!nativePlayback?.detail || !nextEpisodeTarget || resolvingNextEpisode) return;
-    const { detail, playback } = nativePlayback;
+    const activeCtx = desktopPlayback ?? nativePlayback;
+    if (!activeCtx?.detail || !nextEpisodeTarget || resolvingNextEpisode) return;
+    const { detail, playback } = activeCtx;
+    const isDesktopCtx = Boolean(desktopPlayback);
     setResolvingNextEpisode(true);
+    if (isDesktopCtx) {
+      setDesktopStatusMsg(`Recherche ${nextEpisodeTarget.code}…`);
+      setDesktopErrorMsg(null);
+    }
     try {
       const nextResolved = await resolveNextEpisodeSameProvider({
         detail,
@@ -198,14 +295,53 @@ export function App() {
           initialSeason: nextEpisodeTarget.season,
           initialEpisode: nextEpisodeTarget.episode,
         });
-        setNativePlayback({
-          playback: nextResolved,
-          detail,
-          season: nextEpisodeTarget.season,
-          episode: nextEpisodeTarget.episode,
-        });
+
+        const bridge = getDesktopBridge();
+        if (isDesktopCtx && bridge) {
+          const nextCtx: ActivePlaybackContext = {
+            playback: nextResolved,
+            detail,
+            season: nextEpisodeTarget.season,
+            episode: nextEpisodeTarget.episode,
+          };
+          setDesktopPlayback(nextCtx);
+          setDesktopPosSec(0);
+          setDesktopDurSec(0);
+          desktopPosRef.current = 0;
+          desktopDurRef.current = 0;
+          const afterNext = computeNextEpisodeTarget(
+            detail,
+            nextEpisodeTarget.season,
+            nextEpisodeTarget.episode,
+          );
+          const res = await bridge.loadNextInMpv({
+            url: nextResolved.streamUrl,
+            title: nextResolved.title,
+            subtitle: nextResolved.subtitle,
+            startSeconds: 0,
+            nextEpisodeLabel: afterNext?.code ?? null,
+          });
+          if (!res.ok) {
+            setDesktopErrorMsg(res.error || 'Impossible de charger l’épisode suivant dans MPV');
+            setDesktopStatusMsg(null);
+          } else {
+            setDesktopStatusMsg('Lecture en cours');
+          }
+        } else {
+          setNativePlayback({
+            playback: nextResolved,
+            detail,
+            season: nextEpisodeTarget.season,
+            episode: nextEpisodeTarget.episode,
+          });
+        }
       } else {
-        setNativePlayback(null);
+        if (isDesktopCtx) {
+          void getDesktopBridge()?.stopMpv();
+          setDesktopPlayback(null);
+        } else {
+          setNativePlayback(null);
+        }
         setSelectedTarget({
           item: detail.item,
           initialSeason: nextEpisodeTarget.season,
@@ -218,7 +354,45 @@ export function App() {
     } finally {
       setResolvingNextEpisode(false);
     }
-  }, [nativePlayback, nextEpisodeTarget, resolvingNextEpisode, store.addons, store.settings]);
+  }, [desktopPlayback, nativePlayback, nextEpisodeTarget, resolvingNextEpisode, store.addons, store.settings]);
+
+  const handlePlayNextRef = useRef(handlePlayNextEpisode);
+  handlePlayNextRef.current = handlePlayNextEpisode;
+
+  // Écoute temps réel des événements IPC MPV sur Windows/Desktop
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    return bridge.onMpvEvent((ev) => {
+      const ctx = desktopPlaybackRef.current;
+      if (ev.type === 'started') {
+        setDesktopStatusMsg('Lecture en cours');
+        setDesktopErrorMsg(null);
+      } else if (ev.type === 'progress') {
+        desktopPosRef.current = ev.positionSec;
+        desktopDurRef.current = ev.durationSec;
+        setDesktopPosSec(ev.positionSec);
+        setDesktopDurSec(ev.durationSec);
+        const now = Date.now();
+        if (now - desktopLastSavedAtRef.current >= 5000) {
+          desktopLastSavedAtRef.current = now;
+          saveDesktopWatchProgress(ctx, ev.positionSec, ev.durationSec);
+        }
+      } else if (ev.type === 'ended') {
+        saveDesktopWatchProgress(ctx, desktopPosRef.current, desktopDurRef.current);
+        setDesktopStatusMsg(ev.reason === 'eof' ? 'Lecture terminée' : 'Lecture arrêtée');
+      } else if (ev.type === 'next-requested') {
+        void handlePlayNextRef.current();
+      } else if (ev.type === 'error') {
+        setDesktopErrorMsg(ev.message);
+        setDesktopStatusMsg(null);
+      } else if (ev.type === 'closed') {
+        saveDesktopWatchProgress(ctx, desktopPosRef.current, desktopDurRef.current);
+        setDesktopPlayback(null);
+        setDesktopStatusMsg(null);
+      }
+    });
+  }, [saveDesktopWatchProgress]);
 
   const handleBackFromDetail = useCallback(() => {
     setSelectedTarget(null);
@@ -307,9 +481,7 @@ export function App() {
             progress={store.continueWatching}
             onSelectMedia={handleOpenMedia}
             onRemoveProgress={store.removeProgress}
-            onPlayCloudStream={(playback) =>
-              setNativePlayback({ playback, detail: null, season: null, episode: null })
-            }
+            onPlayCloudStream={(playback) => void startPlayback(playback, null, null, null)}
             onOpenCloudFallback={(playback) =>
               setFallbackPlayback({ playback, detail: null, season: null, episode: null })
             }
@@ -341,7 +513,7 @@ export function App() {
             onToggleFavorite={store.toggleFavorite}
             onBack={handleBackFromDetail}
             onStartNativePlayback={(playback, detail, season, episode) =>
-              setNativePlayback({ playback, detail, season, episode })
+              void startPlayback(playback, detail, season, episode)
             }
             onOpenFallbackSheet={(playback, detail, season, episode) =>
               setFallbackPlayback({ playback, detail, season, episode })
@@ -401,12 +573,42 @@ export function App() {
         playback={fallbackPlayback?.playback ?? null}
         preferredPlayer={store.settings.playerChoice}
         onOpenNativePlayer={(pb) => {
-          setNativePlayback({
-            playback: pb,
-            detail: fallbackPlayback?.detail ?? null,
-            season: fallbackPlayback?.season ?? null,
-            episode: fallbackPlayback?.episode ?? null,
+          void startPlayback(
+            pb,
+            fallbackPlayback?.detail ?? null,
+            fallbackPlayback?.season ?? null,
+            fallbackPlayback?.episode ?? null,
+          );
+        }}
+      />
+
+      <DesktopPlayerBar
+        playback={desktopPlayback?.playback ?? null}
+        positionSec={desktopPosSec}
+        durationSec={desktopDurSec}
+        statusMessage={desktopStatusMsg}
+        errorMessage={desktopErrorMsg}
+        nextEpisodeLabel={desktopPlayback ? nextEpisodeTarget?.code ?? null : null}
+        resolvingNextEpisode={resolvingNextEpisode}
+        onPlayNextEpisode={
+          desktopPlayback && nextEpisodeTarget ? () => void handlePlayNextEpisode() : undefined
+        }
+        onSwitchToVlc={() => {
+          const cur = desktopPlayback;
+          const bridge = getDesktopBridge();
+          if (!cur || !bridge) return;
+          void bridge.stopMpv();
+          setDesktopPlayback(null);
+          void bridge.playWithVlc({
+            url: cur.playback.streamUrl,
+            title: cur.playback.title,
           });
+        }}
+        onStop={() => {
+          void getDesktopBridge()?.stopMpv();
+          setDesktopPlayback(null);
+          setDesktopStatusMsg(null);
+          setDesktopErrorMsg(null);
         }}
       />
     </div>

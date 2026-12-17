@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, Monitor, Play, Smartphone } from 'lucide-react';
+import { isDesktopApp } from '../engine/desktopBridge.ts';
 import {
   detectClientPlatform,
   downloadM3uPlaylist,
@@ -30,6 +31,7 @@ export function FallbackPlayerSheet({
   subtitle,
 }: FallbackPlayerSheetProps) {
   const [copied, setCopied] = useState(false);
+  const desktopNative = useMemo(() => isDesktopApp(), []);
   const platform = useMemo(() => detectClientPlatform(), []);
   const players = useMemo(() => getPlayersForCurrentPlatform(), []);
 
@@ -37,9 +39,11 @@ export function FallbackPlayerSheet({
 
   const effectiveSubtitle =
     subtitle ??
-    (platform === 'ios'
-      ? 'Lecteur intégré Safari ou lecteur iOS gratuit (VLC, Outplayer, Infuse).'
-      : 'Lecteur intégré du navigateur, fichier .m3u pour VLC / MPV / IINA, ou lien direct.');
+    (desktopNative
+      ? 'Lecteur MPV intégré (MKV, 4K HDR, AC3/DTS, reprise auto) ou lancement direct VLC en 1 clic.'
+      : platform === 'ios'
+        ? 'Lecteur intégré Safari ou lecteur iOS gratuit (VLC, Outplayer, Infuse).'
+        : 'Lecteur intégré du navigateur, fichier .m3u pour VLC / MPV / IINA, ou lien direct.');
 
   const handleSelectPlayer = (spec: ExternalPlayerSpec) => {
     if (spec.id === 'default') {
@@ -47,6 +51,7 @@ export function FallbackPlayerSheet({
       onOpenNativePlayer(playback);
       return;
     }
+    if (desktopNative) onClose();
     launchIosExternalPlayer(spec.id, playback.streamUrl, playback.title);
   };
 
@@ -73,13 +78,37 @@ export function FallbackPlayerSheet({
         <div className="space-y-2">
           {players.map((player) => {
             const isPreferred = preferredPlayer === player.id;
-            const isDesktopVlc = platform !== 'ios' && player.id === 'vlc';
+            const isDesktopBrowserVlc = !desktopNative && platform !== 'ios' && player.id === 'vlc';
+            const displayName =
+              desktopNative && player.id === 'default'
+                ? 'Lecteur MPV intégré'
+                : player.name;
+            const displayBadge =
+              desktopNative && player.id === 'default'
+                ? 'Recommandé · MKV / 4K / AC3'
+                : desktopNative && player.id === 'vlc'
+                  ? 'Lancement direct 1 clic'
+                  : isDesktopBrowserVlc
+                    ? 'Playlist .m3u universelle'
+                    : player.badge;
+            const displayDesc =
+              desktopNative && player.id === 'default'
+                ? 'Lit nativement MKV, 4K HDR, AC3/EAC3/DTS, pistes audio & sous-titres avec reprise automatique et Épisode suivant.'
+                : desktopNative && player.id === 'vlc'
+                  ? 'Ouvre directement le flux dans VLC installé sur votre PC, sans télécharger de fichier .m3u.'
+                  : isDesktopBrowserVlc
+                    ? 'Télécharge un fichier .m3u qui lance instantanément le flux débridé dans VLC, MPV ou IINA (MKV, AC3, DTS, HDR).'
+                    : player.description;
             const ctaLabel =
               player.id === 'default'
-                ? 'Lire dans le lecteur intégré'
-                : isDesktopVlc
+                ? desktopNative
+                  ? 'Lire dans MPV intégré'
+                  : 'Lire dans le lecteur intégré'
+                : isDesktopBrowserVlc
                   ? 'Ouvrir dans VLC / MPV (.m3u)'
-                  : `Ouvrir dans ${player.name.split(' ')[0]}`;
+                  : desktopNative && player.id === 'vlc'
+                    ? 'Ouvrir dans VLC (1 clic)'
+                    : `Ouvrir dans ${player.name.split(' ')[0]}`;
 
             return (
               <div
@@ -91,15 +120,13 @@ export function FallbackPlayerSheet({
                 }`}
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[0.9rem] font-bold text-white">{player.name}</span>
+                  <span className="text-[0.9rem] font-bold text-white">{displayName}</span>
                   <span className="rounded-full bg-white/12 px-2 py-0.5 text-[0.66rem] font-semibold text-white/80">
-                    {isDesktopVlc ? 'Playlist .m3u universelle' : player.badge}
+                    {displayBadge}
                   </span>
                 </div>
                 <p className="mt-1 text-[0.75rem] leading-relaxed text-white/60">
-                  {isDesktopVlc
-                    ? 'Télécharge un fichier .m3u qui lance instantanément le flux débridé dans VLC, MPV ou IINA (MKV, AC3, DTS, HDR).'
-                    : player.description}
+                  {displayDesc}
                 </p>
 
                 <div className="mt-3 flex items-center gap-2">
@@ -114,7 +141,7 @@ export function FallbackPlayerSheet({
                       ) : (
                         <Monitor className="h-3.5 w-3.5" />
                       )
-                    ) : isDesktopVlc ? (
+                    ) : isDesktopBrowserVlc ? (
                       <Download className="h-3.5 w-3.5" />
                     ) : (
                       <Play className="h-3.5 w-3.5 fill-current" />
