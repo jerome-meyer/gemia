@@ -263,6 +263,7 @@ export function App() {
           activeCategory={activeCategory}
           searchQuery={searchQuery}
           isConfigured={isFullyConfigured}
+          recommenderOpen={recommenderOpen}
           hideMobileBottomBar={Boolean(selectedTarget)}
           onSelectCategory={handleSelectCategory}
           onSelectTab={handleSelectTab}

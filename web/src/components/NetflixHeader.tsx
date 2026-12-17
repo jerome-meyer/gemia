@@ -8,6 +8,7 @@ interface NetflixHeaderProps {
   activeCategory: CatalogCategory;
   searchQuery: string;
   isConfigured: boolean;
+  recommenderOpen?: boolean;
   hideMobileBottomBar?: boolean;
   onSelectCategory: (category: CatalogCategory) => void;
   onSelectTab: (tab: NavTab) => void;
@@ -27,6 +28,7 @@ export function NetflixHeader({
   activeCategory,
   searchQuery,
   isConfigured,
+  recommenderOpen = false,
   hideMobileBottomBar = false,
   onSelectCategory,
   onSelectTab,
@@ -246,7 +248,7 @@ export function NetflixHeader({
           >
             <MobileNavButton
               label="Accueil"
-              active={activeTab === 'home'}
+              active={!recommenderOpen && activeTab === 'home'}
               onClick={() => onSelectTab('home')}
             >
               <Home className="h-5 w-5" />
@@ -254,7 +256,7 @@ export function NetflixHeader({
 
             <MobileNavButton
               label="Recherche"
-              active={activeTab === 'search'}
+              active={!recommenderOpen && activeTab === 'search'}
               onClick={() => {
                 onSelectTab('search');
                 setTimeout(() => searchInputRef.current?.focus(), 80);
@@ -264,9 +266,8 @@ export function NetflixHeader({
             </MobileNavButton>
 
             <MobileNavButton
-              label="Idée soir"
-              active={false}
-              accent
+              label="Surprise"
+              active={recommenderOpen}
               onClick={onOpenRecommender}
             >
               <Dices className="h-5 w-5" />
@@ -274,7 +275,7 @@ export function NetflixHeader({
 
             <MobileNavButton
               label="Ma Liste"
-              active={activeTab === 'library'}
+              active={!recommenderOpen && activeTab === 'library'}
               onClick={() => onSelectTab('library')}
             >
               <Bookmark className="h-5 w-5" />
@@ -282,7 +283,7 @@ export function NetflixHeader({
 
             <MobileNavButton
               label="Réglages"
-              active={activeTab === 'settings'}
+              active={!recommenderOpen && activeTab === 'settings'}
               onClick={() => onSelectTab('settings')}
             >
               <Settings className="h-5 w-5" />
@@ -297,13 +298,11 @@ export function NetflixHeader({
 function MobileNavButton({
   label,
   active,
-  accent = false,
   onClick,
   children,
 }: {
   label: string;
   active: boolean;
-  accent?: boolean;
   onClick: () => void;
   children: React.ReactNode;
 }) {
@@ -312,11 +311,7 @@ function MobileNavButton({
       type="button"
       onClick={onClick}
       className={`fluid-press flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl py-1 ${
-        accent
-          ? 'text-[#ff4d57]'
-          : active
-            ? 'text-white'
-            : 'text-white/50 hover:text-white/80'
+        active ? 'text-white' : 'text-white/50 hover:text-white/80'
       }`}
     >
       {children}

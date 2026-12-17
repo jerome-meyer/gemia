@@ -79,7 +79,7 @@ private data class NavDestination(
 private val phoneBottomDestinations = listOf(
     NavDestination("home", "Accueil", Icons.Rounded.Home),
     NavDestination("search", "Recherche", Icons.Rounded.Search),
-    NavDestination("recommend", "Idée soir", Icons.Rounded.Casino, isAccentAction = true),
+    NavDestination("recommend", "Surprise", Icons.Rounded.Casino, isAccentAction = true),
     NavDestination("library", "Ma Liste", Icons.Rounded.Bookmark),
     NavDestination("settings", "Réglages", Icons.Rounded.Settings)
 )
@@ -136,6 +136,7 @@ fun GemioRootShell(
             if (useSideRail && showChrome) {
                 NetflixSideRail(
                     currentRoute = currentRoute,
+                    recommenderOpen = recommenderOpen,
                     isTv = isTv,
                     onSelect = ::navigateTopLevel
                 )
@@ -220,6 +221,7 @@ fun GemioRootShell(
                 if (!useSideRail && showChrome) {
                     NetflixMobileBottomBar(
                         currentRoute = currentRoute,
+                        recommenderOpen = recommenderOpen,
                         onSelect = { route ->
                             if (route == "search") {
                                 container.focusSearchOnOpen = true
@@ -246,6 +248,7 @@ fun GemioRootShell(
 @Composable
 private fun NetflixMobileBottomBar(
     currentRoute: String,
+    recommenderOpen: Boolean,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -269,12 +272,12 @@ private fun NetflixMobileBottomBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             phoneBottomDestinations.forEach { dest ->
-                val selected = currentRoute == dest.route
-                val tint = when {
-                    dest.isAccentAction -> GemioColors.NetflixRedSoft
-                    selected -> Color.White
-                    else -> Color(0x88FFFFFF)
+                val selected = if (dest.isAccentAction) {
+                    recommenderOpen
+                } else {
+                    !recommenderOpen && currentRoute == dest.route
                 }
+                val tint = if (selected) Color.White else Color(0x88FFFFFF)
                 val interactionSource = remember { MutableInteractionSource() }
                 Column(
                     modifier = Modifier
@@ -299,7 +302,7 @@ private fun NetflixMobileBottomBar(
                         text = dest.label,
                         color = tint,
                         fontSize = 10.sp,
-                        fontWeight = if (selected || dest.isAccentAction) FontWeight.Bold else FontWeight.Medium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1
                     )
                 }
@@ -311,6 +314,7 @@ private fun NetflixMobileBottomBar(
 @Composable
 private fun NetflixSideRail(
     currentRoute: String,
+    recommenderOpen: Boolean,
     isTv: Boolean,
     onSelect: (String) -> Unit
 ) {
@@ -338,14 +342,14 @@ private fun NetflixSideRail(
             modifier = Modifier.padding(bottom = 14.dp)
         )
         phoneBottomDestinations.forEach { dest ->
-            val selected = currentRoute == dest.route
+            val selected = if (dest.isAccentAction) {
+                recommenderOpen
+            } else {
+                !recommenderOpen && currentRoute == dest.route
+            }
             val interactionSource = remember { MutableInteractionSource() }
             val focused by interactionSource.collectIsFocusedAsState()
-            val tint = when {
-                dest.isAccentAction -> GemioColors.NetflixRedSoft
-                selected || focused -> Color.White
-                else -> GemioColors.TextSecondary
-            }
+            val tint = if (selected || focused) Color.White else GemioColors.TextSecondary
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -355,7 +359,6 @@ private fun NetflixSideRail(
                         when {
                             focused -> Color(0x33FFFFFF)
                             selected -> Color(0x20FFFFFF)
-                            dest.isAccentAction -> GemioColors.NetflixRed.copy(alpha = 0.14f)
                             else -> Color.Transparent
                         }
                     )
@@ -382,7 +385,7 @@ private fun NetflixSideRail(
                     text = dest.label,
                     color = tint,
                     fontSize = 11.sp,
-                    fontWeight = if (selected || dest.isAccentAction) FontWeight.Bold else FontWeight.Medium
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                 )
             }
         }
