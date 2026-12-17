@@ -111,39 +111,24 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release (desktop-latest)
-        shell: pwsh
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-latest
+          name: Gemio Windows Desktop (Dernière version)
+          make_latest: true
+          body: |
+            ## Gemio Windows Desktop (Lecteur MPV intégré)
+
+            - **Gemio-Setup-*.exe** : installateur Windows complet (crée un raccourci Bureau + Menu Démarrer).
+            - **Gemio-Portable-*.exe** : version portable 1 fichier (double-clic direct, zéro installation).
+
+            ### Inclus
+            - Aucune fenêtre `cmd`, aucun Node.js à installer.
+            - **Lecteur MPV embarqué** : lit nativement MKV, 4K HDR, HEVC, AC3/EAC3/DTS, pistes audio FR/EN/JP et sous-titres ASS/SRT/PGS.
+            - **Reprise de lecture automatique** et **Épisode suivant** (bouton dédié ou touche `Shift+N` dans MPV).
+            - **Secours VLC en 1 clic** sans fichier `.m3u`.
+          files: |
+            desktop/dist/Gemio-Setup-*.exe
+            desktop/dist/Gemio-Portable-*.exe
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $files = Get-ChildItem -Path "desktop/dist" -Filter "Gemio-*.exe" -File | Where-Object { $_.Name -notlike "*.blockmap" }
-          if (-not $files) { throw "Aucun exécutable Windows trouvé dans desktop/dist" }
-          $fileArgs = $files | ForEach-Object { $_.FullName }
-
-          $tag = "desktop-latest"
-          $notes = @"
-          ## Gemio Windows Desktop (Lecteur MPV intégré)
-
-          - **Gemio-Setup-*.exe** : installateur Windows complet (crée un raccourci Bureau + Menu Démarrer).
-          - **Gemio-Portable-*.exe** : version portable 1 fichier (double-clic direct, zéro installation).
-
-          ### Inclus
-          - Aucune fenêtre `cmd`, aucun Node.js à installer.
-          - **Lecteur MPV embarqué** : lit nativement MKV, 4K HDR, HEVC, AC3/EAC3/DTS, pistes audio FR/EN/JP et sous-titres ASS/SRT/PGS.
-          - **Reprise de lecture automatique** et **Épisode suivant** (bouton dédié ou touche `Shift+N` dans MPV).
-          - **Secours VLC en 1 clic** sans fichier `.m3u`.
-          "@
-
-          $exists = $true
-          try {
-            gh release view $tag | Out-Null
-          } catch {
-            $exists = $false
-          }
-
-          if ($exists) {
-            gh release upload $tag @fileArgs --clobber
-            gh release edit $tag --title "Gemio Windows Desktop (Dernière version)" --notes $notes
-          } else {
-            gh release create $tag @fileArgs --title "Gemio Windows Desktop (Dernière version)" --notes $notes
-          }
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
