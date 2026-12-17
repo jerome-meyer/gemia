@@ -21,7 +21,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -66,6 +68,7 @@ import kotlinx.coroutines.delay
 fun SearchScreen(
     container: AppContainer,
     isTv: Boolean,
+    scrollToTopTrigger: Int = 0,
     onOpenDetail: (Int, MediaType) -> Unit,
     onOpenRecommender: () -> Unit = {}
 ) {
@@ -79,6 +82,19 @@ fun SearchScreen(
     var discoverShelves by remember { mutableStateOf(container.cachedDiscoverShelves) }
     var loadingDiscover by remember { mutableStateOf(false) }
     val searchFocusRequester = remember { FocusRequester() }
+    val resultsGridState = rememberLazyGridState()
+    val discoverListState = rememberLazyListState()
+
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0) {
+            if (resultsGridState.firstVisibleItemIndex > 0 || resultsGridState.firstVisibleItemScrollOffset > 0) {
+                resultsGridState.animateScrollToItem(0)
+            }
+            if (discoverListState.firstVisibleItemIndex > 0 || discoverListState.firstVisibleItemScrollOffset > 0) {
+                discoverListState.animateScrollToItem(0)
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (container.focusSearchOnOpen) {
@@ -303,6 +319,7 @@ fun SearchScreen(
                         }
                         else -> {
                             LazyVerticalGrid(
+                                state = resultsGridState,
                                 columns = GridCells.Adaptive(minSize = if (isTv) 150.dp else 118.dp),
                                 contentPadding = PaddingValues(
                                     start = pad,
@@ -340,6 +357,7 @@ fun SearchScreen(
                 }
                 else -> {
                     LazyColumn(
+                        state = discoverListState,
                         contentPadding = PaddingValues(bottom = if (isTv) 32.dp else 122.dp),
                         verticalArrangement = Arrangement.spacedBy(24.dp),
                         modifier = Modifier.fillMaxSize()

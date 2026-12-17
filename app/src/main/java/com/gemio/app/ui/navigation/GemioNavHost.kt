@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -98,12 +99,15 @@ fun GemioRootShell(
     val showChrome = currentRoute in topLevelRoutes
     val hazeState = rememberHazeState()
     var recommenderOpen by remember { mutableStateOf(false) }
+    val scrollToTopTriggers = remember { mutableStateMapOf<String, Int>() }
 
     fun navigateTopLevel(route: String) {
         if (route == "recommend") {
             recommenderOpen = true
             return
         }
+        // Chaque clic sur la barre de navigation remonte la page cible tout en haut
+        scrollToTopTriggers[route] = (scrollToTopTriggers[route] ?: 0) + 1
         val activeRoute = navController.currentDestination?.route
         if (activeRoute == route) return
         if (route == "home") {
@@ -156,6 +160,7 @@ fun GemioRootShell(
                         HomeScreen(
                             container = container,
                             isTv = isTv,
+                            scrollToTopTrigger = scrollToTopTriggers["home"] ?: 0,
                             onOpenDetail = { id, type -> navController.navigate("detail/${type.name}/$id") },
                             onOpenSearch = {
                                 container.focusSearchOnOpen = true
@@ -169,6 +174,7 @@ fun GemioRootShell(
                         SearchScreen(
                             container = container,
                             isTv = isTv,
+                            scrollToTopTrigger = scrollToTopTriggers["search"] ?: 0,
                             onOpenDetail = { id, type -> navController.navigate("detail/${type.name}/$id") },
                             onOpenRecommender = { recommenderOpen = true }
                         )
@@ -177,13 +183,15 @@ fun GemioRootShell(
                         LibraryScreen(
                             container = container,
                             isTv = isTv,
+                            scrollToTopTrigger = scrollToTopTriggers["library"] ?: 0,
                             onOpenDetail = { id, type -> navController.navigate("detail/${type.name}/$id") }
                         )
                     }
                     composable("settings") {
                         SettingsScreen(
                             container = container,
-                            isTv = isTv
+                            isTv = isTv,
+                            scrollToTopTrigger = scrollToTopTriggers["settings"] ?: 0
                         )
                     }
                     composable(

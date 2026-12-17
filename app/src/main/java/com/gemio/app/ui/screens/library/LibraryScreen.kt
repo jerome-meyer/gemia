@@ -18,7 +18,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -72,6 +74,7 @@ import kotlinx.coroutines.launch
 fun LibraryScreen(
     container: AppContainer,
     isTv: Boolean,
+    scrollToTopTrigger: Int = 0,
     onOpenDetail: (Int, MediaType) -> Unit
 ) {
     val context = LocalContext.current
@@ -87,6 +90,22 @@ fun LibraryScreen(
     var cloudError by remember { mutableStateOf<String?>(null) }
     var fallbackItem by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingDeleteTorrent by remember { mutableStateOf<TorBoxTorrent?>(null) }
+
+    val favGridState = rememberLazyGridState()
+    val historyListState = rememberLazyListState()
+    val cloudListState = rememberLazyListState()
+    val downloadsListState = rememberLazyListState()
+
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0) {
+            when (selectedTab) {
+                0 -> if (favGridState.firstVisibleItemIndex > 0 || favGridState.firstVisibleItemScrollOffset > 0) favGridState.animateScrollToItem(0)
+                1 -> if (historyListState.firstVisibleItemIndex > 0 || historyListState.firstVisibleItemScrollOffset > 0) historyListState.animateScrollToItem(0)
+                2 -> if (cloudListState.firstVisibleItemIndex > 0 || cloudListState.firstVisibleItemScrollOffset > 0) cloudListState.animateScrollToItem(0)
+                3 -> if (downloadsListState.firstVisibleItemIndex > 0 || downloadsListState.firstVisibleItemScrollOffset > 0) downloadsListState.animateScrollToItem(0)
+            }
+        }
+    }
 
     val pad = glassPaddingForTv(isTv)
 
@@ -175,6 +194,7 @@ fun LibraryScreen(
                         EmptyLibraryMessage("Votre liste est vide. Ajoutez des films, séries ou animés depuis leur fiche.")
                     } else {
                         LazyVerticalGrid(
+                            state = favGridState,
                             columns = GridCells.Adaptive(minSize = if (isTv) 150.dp else 118.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -203,6 +223,7 @@ fun LibraryScreen(
                         EmptyLibraryMessage("Aucun visionnage enregistré pour le moment.")
                     } else {
                         LazyColumn(
+                            state = historyListState,
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
@@ -241,6 +262,7 @@ fun LibraryScreen(
                         cloudError != null -> EmptyLibraryMessage(cloudError.orEmpty())
                         cloudTorrents.isEmpty() -> EmptyLibraryMessage("Votre cloud TorBox / AllDebrid est actuellement vide.")
                         else -> LazyColumn(
+                            state = cloudListState,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
@@ -329,6 +351,7 @@ fun LibraryScreen(
                         EmptyLibraryMessage("Aucun fichier téléchargé hors-ligne.")
                     } else {
                         LazyColumn(
+                            state = downloadsListState,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {

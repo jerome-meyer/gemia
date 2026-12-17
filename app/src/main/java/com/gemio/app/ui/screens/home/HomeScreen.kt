@@ -1,5 +1,13 @@
 package com.gemio.app.ui.screens.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,6 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -99,6 +110,7 @@ private val NetflixLeftScrim = Brush.horizontalGradient(
 fun HomeScreen(
     container: AppContainer,
     isTv: Boolean,
+    scrollToTopTrigger: Int = 0,
     onOpenDetail: (Int, MediaType) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenRecommender: () -> Unit,
@@ -112,6 +124,24 @@ fun HomeScreen(
     val favoriteKeys = remember(favorites) { favorites.map { it.key }.toSet() }
 
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0 && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
+    val showCompactHeader by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 190
+        }
+    }
+    val heroHeaderAlpha by animateFloatAsState(
+        targetValue = if (showCompactHeader) 0f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "hero_header_alpha"
+    )
 
     var activeCategoryName by rememberSaveable { mutableStateOf(CatalogCategory.ALL.name) }
     val activeCategory = remember(activeCategoryName) {
@@ -217,6 +247,7 @@ fun HomeScreen(
             .background(GemioColors.DeepVoid)
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = if (isTv) 44.dp else 104.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp)
@@ -230,6 +261,7 @@ fun HomeScreen(
                         activeIndex = safeHeroIdx,
                         heroRankInTopTen = heroRankInTopTen,
                         activeCategory = activeCategory,
+                        headerAlpha = heroHeaderAlpha,
                         isFavorite = heroItem.uniqueKey in favoriteKeys,
                         horizontalPad = horizontalPad,
                         isTv = isTv,
@@ -249,6 +281,7 @@ fun HomeScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .alpha(heroHeaderAlpha)
                             .statusBarsPadding()
                             .padding(top = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -532,6 +565,111 @@ fun HomeScreen(
                 }
             }
         }
+
+        // Header simplifié sticky qui apparaît avec une transition fluide au scroll
+        AnimatedVisibility(
+            visible = showCompactHeader,
+            enter = fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                slideInVertically(tween(260, easing = FastOutSlowInEasing)) { -it / 2 },
+            exit = fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { -it / 2 },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            CompactStickyHomeHeader(
+                activeCategory = activeCategory,
+                horizontalPad = horizontalPad,
+                onScrollTop = {
+                    scope.launch { listState.animateScrollToItem(0) }
+                },
+                onSelectCategory = { cat ->
+                    activeCategoryName = cat.name
+                    heroIdx = 0
+                    scope.launch { listState.animateScrollToItem(0) }
+                },
+                onOpenSearch = onOpenSearch
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactStickyHomeHeader(
+    activeCategory: CatalogCategory,
+    horizontalPad: Dp,
+    onScrollTop: () -> Unit,
+    onSelectCategory: (CatalogCategory) -> Unit,
+    onOpenSearch: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xF20B0B0E))
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPad, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "GEMIO",
+                color = GemioColors.NetflixRed,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 1.2.sp,
+                modifier = Modifier.clickable(onClick = onScrollTop)
+            )
+
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(CatalogCategory.entries) { cat ->
+                    val selected = cat == activeCategory
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (selected) Color.White else Color(0x1AFFFFFF))
+                            .clickable { onSelectCategory(cat) }
+                            .padding(horizontal = 11.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = cat.label,
+                            color = if (selected) Color.Black else Color(0xD6FFFFFF),
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x1AFFFFFF))
+                    .border(1.dp, Color(0x1EFFFFFF), CircleShape)
+                    .clickable(onClick = onOpenSearch),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Rechercher",
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color(0x18FFFFFF))
+        )
     }
 }
 
@@ -648,6 +786,7 @@ private fun NetflixHeroBillboard(
     activeIndex: Int,
     heroRankInTopTen: Int?,
     activeCategory: CatalogCategory,
+    headerAlpha: Float,
     isFavorite: Boolean,
     horizontalPad: Dp,
     isTv: Boolean,
@@ -698,11 +837,12 @@ private fun NetflixHeroBillboard(
                 .background(NetflixBottomScrim)
         )
 
-        // Header fixe visuellement au sommet du Hero
+        // Header fixe visuellement au sommet du Hero (s'estompe doucement quand le header compact apparaît)
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .alpha(headerAlpha)
                 .statusBarsPadding()
                 .padding(top = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
