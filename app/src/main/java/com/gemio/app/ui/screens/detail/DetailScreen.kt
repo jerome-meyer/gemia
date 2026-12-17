@@ -506,78 +506,35 @@ fun DetailScreen(
                         // =========================================================
                         // VUE 1 : FICHE NETFLIX PURE (Titre, Image, Description, Épisodes)
                         // =========================================================
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = if (isTv) 44.dp else 48.dp)
-                        ) {
-                            // 1. Backdrop cinéma propre + boutons flottants Retour / Ma Liste
-                            item(key = "detail_hero") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(if (isTv) 320.dp else 270.dp)
-                                        .background(Color(0xFF101015))
-                                ) {
-                                    val heroUrl = curDetail.item.backdropUrl ?: curDetail.item.posterUrl
-                                    if (!heroUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = heroUrl,
-                                            contentDescription = curDetail.item.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = if (isTv) 44.dp else 48.dp)
+                            ) {
+                                // 1. Backdrop cinéma propre
+                                item(key = "detail_hero") {
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(DetailBackdropFade)
-                                    )
-
-                                    Row(
-                                        modifier = Modifier
-                                            .align(Alignment.TopCenter)
                                             .fillMaxWidth()
-                                            .statusBarsPadding()
-                                            .padding(horizontal = pad, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .height(if (isTv) 320.dp else 270.dp)
+                                            .background(Color(0xFF101015))
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0x99000000))
-                                                .border(1.dp, Color(0x28FFFFFF), CircleShape)
-                                                .clickable(onClick = onBack),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                Icons.AutoMirrored.Rounded.ArrowBack,
-                                                contentDescription = "Retour",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(20.dp)
+                                        val heroUrl = curDetail.item.backdropUrl ?: curDetail.item.posterUrl
+                                        if (!heroUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = heroUrl,
+                                                contentDescription = curDetail.item.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
                                             )
                                         }
-
                                         Box(
                                             modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0x99000000))
-                                                .border(1.dp, Color(0x28FFFFFF), CircleShape)
-                                                .clickable { toggleFavorite(curDetail) },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                                contentDescription = if (isFavorite) "Retirer de ma liste" else "Ajouter à ma liste",
-                                                tint = if (isFavorite) GemioColors.NetflixRedSoft else Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
+                                                .fillMaxSize()
+                                                .background(DetailBackdropFade)
+                                        )
                                     }
                                 }
-                            }
 
                             // 2. Titre, métadonnées, CTA Lecture + Ma Liste, Synopsis (façon Netflix mobile)
                             item(key = "detail_info") {
@@ -901,25 +858,24 @@ fun DetailScreen(
                                                         .width(128.dp)
                                                         .aspectRatio(16f / 9f)
                                                         .clip(RoundedCornerShape(8.dp))
-                                                        .background(GemioColors.SurfaceElevated)
+                                                        .background(
+                                                            Brush.linearGradient(
+                                                                listOf(Color(0xFF1F202B), Color(0xFF13131A))
+                                                            )
+                                                        )
                                                 ) {
-                                                    if (!ep.stillUrl.isNullOrBlank()) {
+                                                    val thumbUrl = ep.stillUrl ?: curDetail.item.backdropUrl
+                                                    if (!thumbUrl.isNullOrBlank()) {
                                                         AsyncImage(
-                                                            model = ep.stillUrl,
+                                                            model = thumbUrl,
                                                             contentDescription = ep.name,
                                                             contentScale = ContentScale.Crop,
+                                                            alpha = if (ep.stillUrl != null) 1f else 0.42f,
                                                             modifier = Modifier.fillMaxSize()
-                                                        )
-                                                    } else {
-                                                        Icon(
-                                                            Icons.Rounded.Movie,
-                                                            contentDescription = null,
-                                                            tint = Color(0x45FFFFFF),
-                                                            modifier = Modifier.align(Alignment.Center).size(24.dp)
                                                         )
                                                     }
 
-                                                    // Bouton Play discret centré façon Netflix
+                                                    // Bouton Play discret centré façon Netflix (jamais superposé à une autre icône)
                                                     Box(
                                                         modifier = Modifier
                                                             .align(Alignment.Center)
@@ -976,8 +932,11 @@ fun DetailScreen(
                                                     modifier = Modifier.weight(1f),
                                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
+                                                    val alreadyNumbered = ep.name.trim().matches(
+                                                        Regex("""^[ÉéEe]pisode\s*0?${ep.episodeNumber}\b.*""")
+                                                    )
                                                     Text(
-                                                        text = "${ep.episodeNumber}. ${ep.name}",
+                                                        text = if (alreadyNumbered) ep.name else "${ep.episodeNumber}. ${ep.name}",
                                                         color = Color.White,
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 14.sp,
@@ -1017,6 +976,65 @@ fun DetailScreen(
                                             color = Color(0x12FFFFFF),
                                             thickness = 1.dp,
                                             modifier = Modifier.padding(horizontal = pad)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                            // Barre supérieure fixe avec dégradé protecteur sous la barre d'état (empêche le texte de passer sous l'heure)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color(0xF50B0B0E),
+                                                Color(0xC00B0B0E),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                                    .statusBarsPadding()
+                                    .padding(horizontal = pad, vertical = 10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xA6000000))
+                                            .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                                            .clickable(onClick = onBack),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = "Retour",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xA6000000))
+                                            .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                                            .clickable { toggleFavorite(curDetail) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                            contentDescription = if (isFavorite) "Retirer de ma liste" else "Ajouter à ma liste",
+                                            tint = if (isFavorite) GemioColors.NetflixRedSoft else Color.White,
+                                            modifier = Modifier.size(19.dp)
                                         )
                                     }
                                 }

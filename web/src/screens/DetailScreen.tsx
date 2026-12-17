@@ -5,7 +5,6 @@ import {
   Check,
   ChevronDown,
   ExternalLink,
-  Film,
   Info,
   Loader2,
   Play,
@@ -842,22 +841,20 @@ export function DetailScreen({
                             {ep.episodeNumber}
                           </span>
 
-                          {/* Vignette 16:9 */}
-                          <div className="relative aspect-video w-[132px] sm:w-[168px] shrink-0 overflow-hidden rounded-lg bg-[#202028] ring-1 ring-white/10">
-                            {still ? (
+                          {/* Vignette 16:9 (utilise le backdrop de la série atténué si l'épisode n'a pas d'image dédiée) */}
+                          <div className="relative aspect-video w-[132px] sm:w-[168px] shrink-0 overflow-hidden rounded-lg bg-gradient-to-br from-[#20212d] to-[#13131a] ring-1 ring-white/10">
+                            {still || backdrop ? (
                               <img
-                                src={still}
+                                src={still ?? backdrop ?? ''}
                                 alt={ep.name}
                                 loading="lazy"
-                                className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
+                                className={`h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04] ${
+                                  still ? '' : 'opacity-40'
+                                }`}
                               />
-                            ) : (
-                              <div className="flex h-full w-full items-center justify-center">
-                                <Film className="h-6 w-6 text-white/30" />
-                              </div>
-                            )}
+                            ) : null}
 
-                            <div className="absolute inset-0 flex items-center justify-center bg-black/20 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                            <div className="absolute inset-0 flex items-center justify-center bg-black/20 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                               <span className="flex h-9 w-9 items-center justify-center rounded-full bg-black/75 text-white ring-1 ring-white/60">
                                 <Play className="h-4 w-4 fill-current ml-0.5" />
                               </span>
@@ -883,9 +880,13 @@ export function DetailScreen({
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-start justify-between gap-2">
                               <div className="text-[0.92rem] sm:text-[0.98rem] font-bold text-white leading-snug line-clamp-2">
-                                <span className="sm:hidden text-white/60 mr-1.5">
-                                  {ep.episodeNumber}.
-                                </span>
+                                {!new RegExp(`^[ÉéEe]pisode\\s*0?${ep.episodeNumber}\\b`).test(
+                                  ep.name.trim(),
+                                ) && (
+                                  <span className="sm:hidden text-white/60 mr-1.5">
+                                    {ep.episodeNumber}.
+                                  </span>
+                                )}
                                 {ep.name}
                               </div>
                               {ep.runtimeMinutes && (
