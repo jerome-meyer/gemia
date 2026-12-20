@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { startEmbeddedServer } = require('./proxyServer.cjs');
 const { MpvController } = require('./mpvController.cjs');
@@ -60,6 +61,53 @@ if (!gotSingleInstanceLock) {
       return { ok: true };
     });
     ipcMain.handle('gemio:vlc-play', (_ev, req) => mpvController.playWithVlc(req));
+    ipcMain.handle('gemio:download-update', async (_ev, req) => {
+      try {
+        const url = String(req && req.url ? req.url : '');
+        const rawName = String(req && req.fileName ? req.fileName : 'Gemio-Setup.exe');
+        if (!/^https:\/\/github\.com\/jerome-meyer\/gemia\//i.test(url) &&
+            !/^https:\/\/objects\.githubusercontent\.com\//i.test(url)) {
+          return { ok: false, error: 'URL de mise à jour non autorisée' };
+        }
+        const safeName = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_');
+        const destPath = path.join(os.tmpdir(), safeName);
+
+        const resp = await fetch(url, { redirect: 'follow' });
+        if (!resp.ok || !resp.body) {
+          return { ok: false, error: `Téléchargement échoué (HTTP ${resp.status})` };
+        }
+
+        const total = Number(resp.headers.get('content-length') || 0);
+        let received = 0;
+        const writer = fs.createWriteStream(destPath);
+        const reader = resp.body.getReader();
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          writer.write(Buffer.from(value));
+          received += value.byteLength;
+          if (total > 0 && mainWindow && !mainWindow.isDestroyed()) {
+            const percent = Math.min(100, Math.round((received / total) * 100));
+            mainWindow.webContents.send('gemio:update-progress', { percent });
+          }
+        }
+        await new Promise((resolve, reject) => {
+          writer.on('finish', resolve);
+          writer.on('error', reject);
+          writer.end();
+        });
+
+        const openErr = await shell.openPath(destPath);
+        if (openErr) {
+          return { ok: false, error: `Impossible de lancer l’installateur : ${openErr}` };
+        }
+        setTimeout(() => app.quit(), 900);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : 'Échec du téléchargement' };
+      }
+    });
 
     mainWindow = new BrowserWindow({
       width: 1380,

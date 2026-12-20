@@ -1,0 +1,64 @@
+name: Build Gemio Android (.apk)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '.github/workflows/build-android.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Test & build Release APK
+        run: ./gradlew testReleaseUnitTest assembleRelease
+
+      - name: Prepare versioned APK & changelog
+        id: meta
+        run: |
+          VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          mkdir -p dist-apk
+          cp app/build/outputs/apk/release/app-release.apk "dist-apk/Gemio-Android-${VER}.apk"
+          COMMITS=$(git log -n 6 --pretty=format:"- %s")
+          cat <<EOF > "${RUNNER_TEMP}/android-release-body.md"
+          ### Nouveautés v${VER}
+          ${COMMITS}
+
+          ### Compatibilité
+          - **APK Universel** : Smartphone, Tablette & Android TV (ARM64 + ARMv7).
+          - **Mises à jour semi-automatiques** intégrées : vos clés API et votre historique sont conservés.
+          EOF
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release (android-latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: Gemio Android v${{ steps.meta.outputs.version }}
+          make_latest: true
+          body_path: ${{ runner.temp }}/android-release-body.md
+          files: |
+            dist-apk/Gemio-Android-*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

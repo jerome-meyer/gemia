@@ -52,6 +52,9 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gemio.app.AppContainer
 import com.gemio.app.data.player.ExternalPlayerHelper
+import com.gemio.app.BuildConfig
+import com.gemio.app.data.remote.AppUpdateInfo
+import com.gemio.app.data.remote.AppUpdater
 import com.gemio.app.domain.model.AppSettings
 import com.gemio.app.domain.model.DebridProvider
 import com.gemio.app.domain.model.ExternalPlayerInfo
@@ -82,11 +85,14 @@ import kotlinx.coroutines.withContext
 fun SettingsScreen(
     container: AppContainer,
     isTv: Boolean,
-    scrollToTopTrigger: Int = 0
+    scrollToTopTrigger: Int = 0,
+    onUpdateFound: ((AppUpdateInfo) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
 
     LaunchedEffect(scrollToTopTrigger) {
         if (scrollToTopTrigger > 0 && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
@@ -687,6 +693,62 @@ fun SettingsScreen(
                                         label = label,
                                         selected = settings.minResolution == res,
                                         onClick = { scope.launch { container.settingsRepository.setMinResolution(res) } }
+                                    )
+                                }
+                            }
+
+                            InsetDivider()
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        "Mises à jour Gemio (v${BuildConfig.VERSION_NAME})",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 15.sp
+                                    )
+                                    Text(
+                                        updateStatus ?: "Vérification automatique au lancement",
+                                        color = GemioColors.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                LiquidGlassButton(
+                                    onClick = {
+                                        if (checkingUpdate) return@LiquidGlassButton
+                                        checkingUpdate = true
+                                        updateStatus = "Recherche en cours…"
+                                        scope.launch {
+                                            runCatching {
+                                                AppUpdater.checkAndroidUpdate(
+                                                    container.okHttpClient,
+                                                    BuildConfig.VERSION_NAME
+                                                )
+                                            }.onSuccess { info ->
+                                                checkingUpdate = false
+                                                if (info != null) {
+                                                    updateStatus = "v${info.latestVersion} disponible !"
+                                                    onUpdateFound?.invoke(info)
+                                                } else {
+                                                    updateStatus = "Gemio est à jour ✓"
+                                                }
+                                            }.onFailure { err ->
+                                                checkingUpdate = false
+                                                updateStatus = err.message ?: "Vérification impossible"
+                                            }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        if (checkingUpdate) "…" else "Vérifier",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 }
                             }

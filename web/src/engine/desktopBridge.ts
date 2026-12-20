@@ -37,6 +37,8 @@ export interface GemioDesktopBridge {
   loadNextInMpv: (req: DesktopPlayRequest) => Promise<DesktopActionResult>;
   stopMpv: () => Promise<DesktopActionResult>;
   playWithVlc: (req: { url: string; title: string }) => Promise<DesktopActionResult>;
+  downloadAndInstallUpdate?: (req: { url: string; fileName: string }) => Promise<DesktopActionResult>;
+  onUpdateProgress?: (listener: (payload: { percent: number }) => void) => () => void;
   onMpvEvent: (listener: (event: DesktopMpvEvent) => void) => () => void;
 }
 

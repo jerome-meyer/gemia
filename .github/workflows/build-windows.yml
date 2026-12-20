@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -147,23 +149,32 @@ jobs:
             desktop/dist/Gemio-Portable-*.exe
           if-no-files-found: error
 
+      - name: Generate changelog from recent commits
+        id: changelog
+        shell: pwsh
+        run: |
+          $pkg = Get-Content desktop/package.json -Raw | ConvertFrom-Json
+          $ver = $pkg.version
+          $commits = git log -n 6 --pretty=format:"- %s"
+          $body = @"
+          ### Nouveautés v$ver
+          $commits
+
+          ### Inclus
+          - **Lecteur MPV modernisé (uosc)** : menus cliquables Audio & Sous-titres, bouton Voix claires PC (5.1 → Stéréo), bouton Épisode suivant.
+          - **Mises à jour semi-automatiques** : vérification au lancement avec aperçu des nouveautés et conservation de vos clés API.
+          - **Secours VLC en 1 clic** sans fichier ``.m3u``.
+          "@
+          $body | Out-File -FilePath "$env:RUNNER_TEMP/release-body.md" -Encoding utf8
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
       - name: Publish GitHub Release (desktop-latest)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: desktop-latest
-          name: Gemio Windows Desktop (Dernière version)
-          make_latest: true
-          body: |
-            ## Gemio Windows Desktop (Lecteur MPV intégré)
-
-            - **Gemio-Setup-*.exe** : installateur Windows complet (crée un raccourci Bureau + Menu Démarrer).
-            - **Gemio-Portable-*.exe** : version portable 1 fichier (double-clic direct, zéro installation).
-
-            ### Inclus
-            - Aucune fenêtre `cmd`, aucun Node.js à installer.
-            - **Lecteur MPV embarqué** : lit nativement MKV, 4K HDR, HEVC, AC3/EAC3/DTS, pistes audio FR/EN/JP et sous-titres ASS/SRT/PGS.
-            - **Reprise de lecture automatique** et **Épisode suivant** (bouton dédié ou touche `Shift+N` dans MPV).
-            - **Secours VLC en 1 clic** sans fichier `.m3u`.
+          name: Gemio Windows Desktop v${{ steps.changelog.outputs.version }}
+          make_latest: false
+          body_path: ${{ runner.temp }}/release-body.md
           files: |
             desktop/dist/Gemio-Setup-*.exe
             desktop/dist/Gemio-Portable-*.exe

@@ -35,14 +35,23 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import com.gemio.app.BuildConfig
+import com.gemio.app.data.remote.AppUpdateInfo
+import com.gemio.app.data.remote.AppUpdater
+import com.gemio.app.ui.components.UpdateDialog
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -100,6 +109,23 @@ fun GemioRootShell(
     val hazeState = rememberHazeState()
     var recommenderOpen by remember { mutableStateOf(false) }
     val scrollToTopTriggers = remember { mutableStateMapOf<String, Int>() }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf<Int?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+
+    // Vérification silencieuse d'une mise à jour APK au lancement
+    LaunchedEffect(Unit) {
+        delay(2000)
+        runCatching {
+            AppUpdater.checkAndroidUpdate(container.okHttpClient, BuildConfig.VERSION_NAME)
+        }.onSuccess { info ->
+            if (info != null) availableUpdate = info
+        }
+    }
 
     fun navigateTopLevel(route: String) {
         if (route == "recommend") {
@@ -191,7 +217,13 @@ fun GemioRootShell(
                         SettingsScreen(
                             container = container,
                             isTv = isTv,
-                            scrollToTopTrigger = scrollToTopTriggers["settings"] ?: 0
+                            scrollToTopTrigger = scrollToTopTriggers["settings"] ?: 0,
+                            onUpdateFound = { info ->
+                                updateError = null
+                                updateDownloading = false
+                                updateProgress = null
+                                availableUpdate = info
+                            }
                         )
                     }
                     composable(
@@ -250,6 +282,36 @@ fun GemioRootShell(
             onOpenDetail = { id, type -> navController.navigate("detail/${type.name}/$id") },
             onOpenSettings = { navigateTopLevel("settings") }
         )
+
+        availableUpdate?.let { update ->
+            UpdateDialog(
+                update = update,
+                downloading = updateDownloading,
+                progressPercent = updateProgress,
+                errorMessage = updateError,
+                onInstall = {
+                    if (updateDownloading) return@UpdateDialog
+                    updateDownloading = true
+                    updateProgress = 0
+                    updateError = null
+                    scope.launch {
+                        val res = AppUpdater.downloadAndInstallApk(
+                            context = context,
+                            httpClient = container.okHttpClient,
+                            update = update,
+                            onProgress = { pct -> updateProgress = pct }
+                        )
+                        updateDownloading = false
+                        res.onFailure { err ->
+                            updateError = err.message ?: "Échec du téléchargement de la mise à jour"
+                        }
+                    }
+                },
+                onLater = {
+                    if (!updateDownloading) availableUpdate = null
+                }
+            )
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "gemio-desktop",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Gemio — Application Windows native avec lecteur MPV intégré (MKV, 4K HDR, AC3/DTS, reprise auto)",
   "main": "main.cjs",
   "private": true,

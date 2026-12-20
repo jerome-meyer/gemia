@@ -18,6 +18,7 @@ import { getAllDebridUser } from '../api/alldebrid.ts';
 import { fetchStremioManifest } from '../api/stremio.ts';
 import { testTmdbConnection } from '../api/tmdb.ts';
 import { getTorBoxUser } from '../api/torbox.ts';
+import { checkDesktopUpdate, type AppUpdateInfo } from '../api/updater.ts';
 import {
   getTraktUsername,
   pollTraktDeviceToken,
@@ -25,7 +26,7 @@ import {
   TraktFatalPollError,
   type TraktDeviceCode,
 } from '../api/trakt.ts';
-import { isDesktopApp } from '../engine/desktopBridge.ts';
+import { getDesktopBridge, isDesktopApp } from '../engine/desktopBridge.ts';
 import {
   detectClientPlatform,
   getPlayersForCurrentPlatform,
@@ -47,6 +48,7 @@ interface SettingsScreenProps {
   onAddAddon: (addon: StremioAddonConfig) => void;
   onToggleAddon: (baseUrl: string, enabled: boolean) => void;
   onRemoveAddon: (baseUrl: string) => void;
+  onUpdateFound?: (info: AppUpdateInfo) => void;
   demoMode: boolean;
 }
 
@@ -70,6 +72,7 @@ export function SettingsScreen({
   onAddAddon,
   onToggleAddon,
   onRemoveAddon,
+  onUpdateFound,
   demoMode,
 }: SettingsScreenProps) {
   const [statusMap, setStatusMap] = useState<Record<string, StatusMessage>>({});
@@ -230,6 +233,23 @@ export function SettingsScreen({
   };
 
   const desktopNative = isDesktopApp();
+  const desktopVersion = getDesktopBridge()?.appVersion ?? null;
+
+  const handleCheckUpdate = async () => {
+    if (!desktopVersion) return;
+    setStatus('update', 'Recherche de mise à jour…', 'info');
+    try {
+      const info = await checkDesktopUpdate(desktopVersion);
+      if (info) {
+        setStatus('update', `Nouvelle version v${info.latestVersion} disponible !`, 'success');
+        onUpdateFound?.(info);
+      } else {
+        setStatus('update', `Gemio v${desktopVersion} est à jour ✓`, 'success');
+      }
+    } catch (err) {
+      setStatus('update', err instanceof Error ? err.message : 'Vérification impossible', 'error');
+    }
+  };
   const playerOptions: {
     id: WebPlayerChoice;
     name: string;
@@ -502,7 +522,7 @@ export function SettingsScreen({
             </div>
 
             {desktopNative && (
-              <div className="mt-4 pt-4 border-t border-white/10">
+              <div className="mt-4 pt-4 border-t border-white/10 space-y-4">
                 <ToggleRow
                   label="Voix claires PC (5.1 → Stéréo)"
                   description="Mixe proprement le 5.1/7.1 en stéréo avec normalisation dynamique (dynaudnorm) pour faire ressortir les dialogues sur PC portable et Surface. Basculable en direct dans le lecteur (bouton Voix ou touche V)."
@@ -514,6 +534,29 @@ export function SettingsScreen({
                     )
                   }
                 />
+
+                <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[0.88rem] font-semibold text-white">
+                      Mises à jour Gemio Desktop {desktopVersion ? `(v${desktopVersion})` : ''}
+                    </div>
+                    <div className="mt-0.5 text-[0.75rem] text-white/55">
+                      Vérification automatique au lancement · conserve vos clés API et votre historique.
+                    </div>
+                    {statusMap.update && (
+                      <div className="mt-1.5">
+                        <StatusLine status={statusMap.update} />
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckUpdate()}
+                    className="fluid-press rounded-full bg-white/12 px-4 py-2 text-[0.8rem] font-semibold text-white hover:bg-white/20"
+                  >
+                    Vérifier maintenant
+                  </button>
+                </div>
               </div>
             )}
           </section>

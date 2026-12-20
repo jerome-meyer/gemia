@@ -4,12 +4,14 @@ import {
   computeNextEpisodeTarget,
   resolveNextEpisodeSameProvider,
 } from './api/orchestrator.ts';
+import { checkDesktopUpdate, type AppUpdateInfo } from './api/updater.ts';
 import { DesktopPlayerBar } from './components/DesktopPlayerBar.tsx';
 import { FallbackPlayerSheet } from './components/FallbackPlayerSheet.tsx';
 import type { NavTab } from './components/LiquidGlassNav.tsx';
 import { NativeVideoModal } from './components/NativeVideoModal.tsx';
 import { NetflixHeader } from './components/NetflixHeader.tsx';
 import { RecommendModal } from './components/RecommendModal.tsx';
+import { UpdateModal } from './components/UpdateModal.tsx';
 import { DEMO_DETAIL, DEMO_MOVIES, DEMO_PLAYBACK } from './data/demoData.ts';
 import { getDesktopBridge } from './engine/desktopBridge.ts';
 import { DetailScreen } from './screens/DetailScreen.tsx';
@@ -75,6 +77,10 @@ export function App() {
   const [desktopStatusMsg, setDesktopStatusMsg] = useState<string | null>(null);
   const [desktopErrorMsg, setDesktopErrorMsg] = useState<string | null>(null);
   const [resolvingNextEpisode, setResolvingNextEpisode] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
+  const [updateDownloading, setUpdateDownloading] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [detailNotice, setDetailNotice] = useState<string | null>(null);
   const [fallbackPlayback, setFallbackPlayback] = useState<ActivePlaybackContext | null>(() =>
     preview === 'sheet'
@@ -396,6 +402,56 @@ export function App() {
     });
   }, [saveDesktopWatchProgress]);
 
+  // Vérification silencieuse d'une mise à jour Windows Desktop au démarrage
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge || demoMode) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void checkDesktopUpdate(bridge.appVersion)
+        .then((info) => {
+          if (!cancelled && info) setAvailableUpdate(info);
+        })
+        .catch(() => {
+          // Silencieux en cas de hors-ligne ou rate-limit GitHub
+        });
+    }, 1800);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [demoMode]);
+
+  const handleInstallDesktopUpdate = useCallback(async () => {
+    if (!availableUpdate || updateDownloading) return;
+    const bridge = getDesktopBridge();
+    if (!bridge?.downloadAndInstallUpdate) {
+      window.open(availableUpdate.downloadUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    setUpdateDownloading(true);
+    setUpdateProgress(0);
+    setUpdateError(null);
+    const unsub = bridge.onUpdateProgress?.(({ percent }) => {
+      setUpdateProgress(percent);
+    });
+    try {
+      const res = await bridge.downloadAndInstallUpdate({
+        url: availableUpdate.downloadUrl,
+        fileName: availableUpdate.assetName,
+      });
+      if (!res.ok) {
+        setUpdateError(res.error || 'Échec du téléchargement de la mise à jour.');
+        setUpdateDownloading(false);
+      }
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : 'Erreur lors de la mise à jour.');
+      setUpdateDownloading(false);
+    } finally {
+      unsub?.();
+    }
+  }, [availableUpdate, updateDownloading]);
+
   const handleBackFromDetail = useCallback(() => {
     setSelectedTarget(null);
     requestAnimationFrame(() => {
@@ -499,6 +555,12 @@ export function App() {
             onAddAddon={store.addAddon}
             onToggleAddon={store.toggleAddon}
             onRemoveAddon={store.removeAddon}
+            onUpdateFound={(info) => {
+              setUpdateError(null);
+              setUpdateDownloading(false);
+              setUpdateProgress(null);
+              setAvailableUpdate(info);
+            }}
             demoMode={demoMode}
           />
         )}
@@ -614,6 +676,19 @@ export function App() {
           setDesktopErrorMsg(null);
         }}
       />
+
+      {availableUpdate && (
+        <UpdateModal
+          update={availableUpdate}
+          downloading={updateDownloading}
+          progressPercent={updateProgress}
+          error={updateError}
+          onInstall={() => void handleInstallDesktopUpdate()}
+          onLater={() => {
+            if (!updateDownloading) setAvailableUpdate(null);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -10,6 +10,18 @@ contextBridge.exposeInMainWorld('gemioDesktop', {
   loadNextInMpv: (req) => ipcRenderer.invoke('gemio:mpv-next', req),
   stopMpv: () => ipcRenderer.invoke('gemio:mpv-stop'),
   playWithVlc: (req) => ipcRenderer.invoke('gemio:vlc-play', req),
+  downloadAndInstallUpdate: (req) => ipcRenderer.invoke('gemio:download-update', req),
+  onUpdateProgress: (listener) => {
+    const wrapped = (_event, payload) => {
+      try {
+        listener(payload);
+      } catch {
+        // Ignorer
+      }
+    };
+    ipcRenderer.on('gemio:update-progress', wrapped);
+    return () => ipcRenderer.removeListener('gemio:update-progress', wrapped);
+  },
   onMpvEvent: (listener) => {
     const wrapped = (_event, payload) => {
       try {
