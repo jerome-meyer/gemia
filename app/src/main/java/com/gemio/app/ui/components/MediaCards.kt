@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
@@ -190,6 +191,8 @@ fun PosterCard(
 fun ContinueWatchingCard(
     entry: WatchProgressEntity,
     onClick: () -> Unit,
+    onRemove: (() -> Unit)? = null,
+    isTv: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -264,6 +267,26 @@ fun ContinueWatchingCard(
                     tint = Color.White,
                     modifier = Modifier.size(26.dp)
                 )
+            }
+            if (!isTv && onRemove != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB80B0B0E))
+                        .border(BorderStroke(0.5.dp, Color(0x44FFFFFF)), CircleShape)
+                        .clickable(onClick = onRemove),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Retirer de la reprise",
+                        tint = Color(0xDDFFFFFF),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
             LinearProgressIndicator(
                 progress = { progress },

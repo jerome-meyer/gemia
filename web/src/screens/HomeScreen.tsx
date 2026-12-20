@@ -35,6 +35,7 @@ interface HomeScreenProps {
   settings: AppSettings;
   category: CatalogCategory;
   continueWatching: WatchProgressEntry[];
+  onRemoveProgress?: (key: string) => void;
   isFavorite: (id: number, type: MediaItem['mediaType']) => boolean;
   onToggleFavorite: (item: MediaItem) => void;
   onSelectMedia: (
@@ -58,6 +59,7 @@ export function HomeScreen({
   settings,
   category,
   continueWatching,
+  onRemoveProgress,
   isFavorite,
   onToggleFavorite,
   onSelectMedia,
@@ -417,6 +419,9 @@ export function HomeScreen({
               <ContinueWatchingCard
                 key={entry.key}
                 entry={entry}
+                onRemove={
+                  !demoMode && onRemoveProgress ? () => onRemoveProgress(entry.key) : undefined
+                }
                 onClick={() =>
                   onSelectMedia(
                     {

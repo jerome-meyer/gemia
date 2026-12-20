@@ -12,6 +12,7 @@ export interface DesktopPlayRequest {
   subtitle?: string | null;
   startSeconds?: number;
   nextEpisodeLabel?: string | null;
+  voiceBoost?: boolean;
 }
 
 export type DesktopMpvEvent =

@@ -60,6 +60,20 @@ function resolveMpvBinary(resourcesPath) {
   return { path: null, bundled: false };
 }
 
+function resolveMpvConfigDir(resourcesPath) {
+  const candidates = [
+    resourcesPath ? path.join(resourcesPath, 'mpv-config') : null,
+    path.join(__dirname, 'mpv-config'),
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) {
+      return dir;
+    }
+  }
+  return null;
+}
+
 function resolveVlcBinary() {
   if (process.platform === 'win32') {
     const candidates = [
@@ -128,17 +142,32 @@ class MpvController {
         ? `\\\\.\\pipe\\gemio-mpv-${process.pid}-${runId}`
         : path.join(os.tmpdir(), `gemio-mpv-${process.pid}-${runId}.sock`);
 
-    // Crée un micro input.conf temporaire pour que Shift+N dans la fenêtre MPV lance l'épisode suivant !
+    // Crée un input.conf temporaire pour les raccourcis Gemio (Épisode suivant, Voix claires, menus Audio/Sous-titres)
     this.inputConfPath = path.join(os.tmpdir(), `gemio-mpv-input-${process.pid}-${runId}.conf`);
     try {
       fs.writeFileSync(
         this.inputConfPath,
-        'N script-message gemio-next-episode\nShift+n script-message gemio-next-episode\n',
+        [
+          'N script-message gemio-next-episode',
+          'Shift+n script-message gemio-next-episode',
+          'v script-message gemio-toggle-voice',
+          'V script-message gemio-toggle-voice',
+          'a script-binding uosc/audio',
+          's script-binding uosc/subtitles',
+          'mbtn_right script-binding uosc/menu',
+          '',
+        ].join('\n'),
         'utf8',
       );
     } catch {
       this.inputConfPath = null;
     }
+
+    const configDir = resolveMpvConfigDir(this.resourcesPath);
+    const hasUosc = Boolean(
+      configDir && fs.existsSync(path.join(configDir, 'scripts', 'uosc', 'main.lua')),
+    );
+    const voiceBoostEnabled = req.voiceBoost !== false;
 
     const cleanTitle = [req.title, req.subtitle].filter(Boolean).join(' · ') || 'Gemio';
     const args = [
@@ -147,12 +176,29 @@ class MpvController {
       '--hwdec=auto-safe',
       '--alang=fra,fre,fr,jpn,ja,eng,en',
       '--slang=fra,fre,fr,eng,en',
+      '--volume-max=200',
+      '--sub-auto=fuzzy',
+      '--sub-font-size=44',
       '--osd-level=1',
       '--osd-duration=2600',
       `--force-media-title=${cleanTitle}`,
       `--title=Gemio — ${cleanTitle}`,
       `--input-ipc-server=${this.ipcPath}`,
     ];
+
+    if (configDir) {
+      args.push(`--config-dir=${configDir}`);
+    }
+    if (hasUosc) {
+      args.push('--osc=no', '--osd-bar=no');
+    }
+    if (voiceBoostEnabled) {
+      args.push(
+        '--audio-channels=stereo',
+        '--audio-normalize-downmix=yes',
+        '--af=@gemio_voice:lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=10:s=12]',
+      );
+    }
 
     if (this.inputConfPath) {
       args.push(`--input-conf=${this.inputConfPath}`);

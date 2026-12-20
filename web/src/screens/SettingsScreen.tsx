@@ -500,6 +500,22 @@ export function SettingsScreen({
                 );
               })}
             </div>
+
+            {desktopNative && (
+              <div className="mt-4 pt-4 border-t border-white/10">
+                <ToggleRow
+                  label="Voix claires PC (5.1 → Stéréo)"
+                  description="Mixe proprement le 5.1/7.1 en stéréo avec normalisation dynamique (dynaudnorm) pour faire ressortir les dialogues sur PC portable et Surface. Basculable en direct dans le lecteur (bouton Voix ou touche V)."
+                  checked={effectiveSettings.voiceBoostEnabled}
+                  onChange={(val) =>
+                    patchAndNotify(
+                      { voiceBoostEnabled: val },
+                      val ? 'Voix claires activées' : 'Son original (Home-Cinéma)',
+                    )
+                  }
+                />
+              </div>
+            )}
           </section>
 
           {/* 3. Trakt.tv */}

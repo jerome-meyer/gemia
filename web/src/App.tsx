@@ -257,6 +257,7 @@ export function App() {
         subtitle: playback.subtitle,
         startSeconds: startSec,
         nextEpisodeLabel: nextTarget?.code ?? null,
+        voiceBoost: store.settings.voiceBoostEnabled,
       });
       if (!res.ok) {
         setDesktopStatusMsg(null);
@@ -320,6 +321,7 @@ export function App() {
             subtitle: nextResolved.subtitle,
             startSeconds: 0,
             nextEpisodeLabel: afterNext?.code ?? null,
+            voiceBoost: store.settings.voiceBoostEnabled,
           });
           if (!res.ok) {
             setDesktopErrorMsg(res.error || 'Impossible de charger l’épisode suivant dans MPV');
@@ -452,6 +454,7 @@ export function App() {
             settings={store.settings}
             category={activeCategory}
             continueWatching={store.continueWatching}
+            onRemoveProgress={store.removeProgress}
             isFavorite={store.isFavorite}
             onToggleFavorite={store.toggleFavorite}
             onSelectMedia={handleOpenMedia}

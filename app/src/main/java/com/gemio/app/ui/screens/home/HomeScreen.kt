@@ -519,6 +519,13 @@ fun HomeScreen(
                             items(recentProgress, key = { it.key }) { entry ->
                                 ContinueWatchingCard(
                                     entry = entry,
+                                    isTv = isTv,
+                                    onRemove = {
+                                        scope.launch {
+                                            container.database.watchProgressDao()
+                                                .deleteByMedia(entry.mediaType, entry.tmdbId)
+                                        }
+                                    },
                                     onClick = { onOpenDetail(entry.tmdbId, MediaType.fromKey(entry.mediaType)) }
                                 )
                             }

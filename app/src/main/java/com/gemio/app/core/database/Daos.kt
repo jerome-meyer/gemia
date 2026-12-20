@@ -19,6 +19,9 @@ interface WatchProgressDao {
 
     @Query("DELETE FROM watch_progress WHERE `key` = :key")
     suspend fun deleteByKey(key: String)
+
+    @Query("DELETE FROM watch_progress WHERE mediaType = :mediaType AND tmdbId = :tmdbId")
+    suspend fun deleteByMedia(mediaType: String, tmdbId: Int)
 }
 
 @Dao

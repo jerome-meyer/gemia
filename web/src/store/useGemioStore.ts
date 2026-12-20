@@ -37,6 +37,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   traktRefreshToken: '',
   traktUsername: '',
   playerChoice: 'default',
+  voiceBoostEnabled: true,
   autoQualityByNetwork: true,
   requireFrOrEnSub: true,
   minResolution: 480,
@@ -190,7 +191,13 @@ export function useGemioStore() {
   }, []);
 
   const removeProgress = useCallback((key: string) => {
-    setProgress((prev) => prev.filter((p) => p.key !== key));
+    setProgress((prev) => {
+      const target = prev.find((p) => p.key === key);
+      if (!target) return prev.filter((p) => p.key !== key);
+      return prev.filter(
+        (p) => p.key !== key && !(p.mediaType === target.mediaType && p.tmdbId === target.tmdbId),
+      );
+    });
   }, []);
 
   const continueWatching = useMemo(() => buildContinueWatchingList(progress), [progress]);

@@ -156,7 +156,7 @@ export function ContinueWatchingCard({
           }}
           aria-label={`Retirer ${entry.title} de l’historique`}
           title="Retirer de l’historique"
-          className="fluid-press absolute right-2 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white/80 opacity-0 backdrop-blur-md transition-opacity hover:bg-black/90 hover:text-white group-hover:opacity-100 focus:opacity-100"
+          className="fluid-press absolute right-2 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/75 text-white/85 opacity-80 backdrop-blur-md transition-opacity hover:bg-black/95 hover:text-white md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
         >
           <X className="h-3.5 w-3.5" />
         </button>

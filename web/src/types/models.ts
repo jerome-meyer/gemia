@@ -152,6 +152,7 @@ export interface AppSettings {
   traktRefreshToken: string;
   traktUsername: string;
   playerChoice: WebPlayerChoice;
+  voiceBoostEnabled: boolean;
   autoQualityByNetwork: boolean;
   requireFrOrEnSub: boolean;
   minResolution: number;
