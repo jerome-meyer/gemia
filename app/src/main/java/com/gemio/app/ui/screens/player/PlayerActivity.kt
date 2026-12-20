@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
@@ -158,7 +160,24 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private var exoPlayer: ExoPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var voiceBoostActive: Boolean = false
     private var showControlsTrigger: (() -> Unit)? = null
+
+    @OptIn(UnstableApi::class)
+    private fun applyVoiceBoost(sessionId: Int, enabled: Boolean) {
+        voiceBoostActive = enabled
+        runCatching {
+            loudnessEnhancer?.release()
+            loudnessEnhancer = null
+            if (enabled && sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId != 0) {
+                loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                    setTargetGain(750)
+                    setEnabled(true)
+                }
+            }
+        }
+    }
 
     @OptIn(UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -218,6 +237,13 @@ class PlayerActivity : ComponentActivity() {
                     .setPreferredTextLanguages("fre", "fra", "fr", "eng", "en")
                     .build()
                 trackSelectionParameters = trackParams
+                addListener(object : Player.Listener {
+                    override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                        if (voiceBoostActive) {
+                            applyVoiceBoost(audioSessionId, true)
+                        }
+                    }
+                })
                 if (startPositionMs > 5_000L) {
                     var resumeChecked = false
                     addListener(object : Player.Listener {
@@ -401,6 +427,8 @@ class PlayerActivity : ComponentActivity() {
             }
         }
 
+        val voiceBoostState = mutableStateOf(false)
+
         setContent {
             GemioTheme {
                 val curStreamUrl by activeStreamUrlState
@@ -408,6 +436,7 @@ class PlayerActivity : ComponentActivity() {
                 val curSeason by activeSeasonState
                 val curEpisode by activeEpisodeState
                 val isResolvingNext by resolvingNextState
+                val isVoiceBoost by voiceBoostState
                 val nextTarget = remember(launchCtx?.detail, curSeason, curEpisode) {
                     SourceOrchestrator.computeNextEpisodeTarget(launchCtx?.detail, curSeason, curEpisode)
                 }
@@ -419,6 +448,12 @@ class PlayerActivity : ComponentActivity() {
                     subtitle = curSubtitle,
                     nextEpisodeLabel = nextTarget?.code,
                     resolvingNextEpisode = isResolvingNext,
+                    voiceBoostEnabled = isVoiceBoost,
+                    onToggleVoiceBoost = {
+                        val next = !voiceBoostState.value
+                        voiceBoostState.value = next
+                        applyVoiceBoost(player.audioSessionId, next)
+                    },
                     onPlayNextEpisode = if (nextTarget != null && launchCtx != null) {
                         { playNextEpisodeWithSameProvider() }
                     } else null,
@@ -482,6 +517,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         showControlsTrigger = null
+        runCatching { loudnessEnhancer?.release() }
+        loudnessEnhancer = null
         exoPlayer?.release()
         exoPlayer = null
         super.onDestroy()
@@ -503,6 +540,8 @@ private fun GemioPlayerScreen(
     subtitle: String?,
     nextEpisodeLabel: String?,
     resolvingNextEpisode: Boolean,
+    voiceBoostEnabled: Boolean,
+    onToggleVoiceBoost: () -> Unit,
     onPlayNextEpisode: (() -> Unit)?,
     onRegisterShowControls: (() -> Unit) -> Unit,
     onPersistProgress: (String?) -> Unit,
@@ -774,6 +813,27 @@ private fun GemioPlayerScreen(
                                 fontWeight = FontWeight.ExtraBold
                             )
                         }
+                    }
+                    LiquidGlassButton(
+                        onClick = {
+                            touchControls()
+                            onToggleVoiceBoost()
+                        },
+                        glassOverMedia = true,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.GraphicEq,
+                            contentDescription = "Boost voix",
+                            tint = if (voiceBoostEnabled) Color(0xFF30D158) else Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (voiceBoostEnabled) "Voix ON" else "Voix",
+                            color = if (voiceBoostEnabled) Color(0xFF30D158) else Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = if (voiceBoostEnabled) FontWeight.Bold else FontWeight.Medium
+                        )
                     }
                     LiquidGlassButton(
                         onClick = {
