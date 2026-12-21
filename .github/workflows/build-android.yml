@@ -31,7 +31,27 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Configure release signing keystore
+        env:
+          GEMIO_KEYSTORE_BASE64: ${{ secrets.GEMIO_KEYSTORE_BASE64 }}
+          GEMIO_KEYSTORE_PASSWORD: ${{ secrets.GEMIO_KEYSTORE_PASSWORD }}
+          GEMIO_KEY_ALIAS: ${{ secrets.GEMIO_KEY_ALIAS }}
+          GEMIO_KEY_PASSWORD: ${{ secrets.GEMIO_KEY_PASSWORD }}
+        run: |
+          if [ -z "$GEMIO_KEYSTORE_BASE64" ] || [ -z "$GEMIO_KEYSTORE_PASSWORD" ] || [ -z "$GEMIO_KEY_ALIAS" ] || [ -z "$GEMIO_KEY_PASSWORD" ]; then
+            echo "::error::Secrets de signature Android manquants (GEMIO_KEYSTORE_BASE64, GEMIO_KEYSTORE_PASSWORD, GEMIO_KEY_ALIAS, GEMIO_KEY_PASSWORD). Refus de publier un APK signé avec la clé debug."
+            exit 1
+          fi
+          KEYSTORE_PATH="${RUNNER_TEMP}/gemio-release.jks"
+          printf '%s' "$GEMIO_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "GEMIO_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+
       - name: Test & build Release APK
+        env:
+          GEMIO_KEYSTORE_PASSWORD: ${{ secrets.GEMIO_KEYSTORE_PASSWORD }}
+          GEMIO_KEY_ALIAS: ${{ secrets.GEMIO_KEY_ALIAS }}
+          GEMIO_KEY_PASSWORD: ${{ secrets.GEMIO_KEY_PASSWORD }}
         run: ./gradlew testReleaseUnitTest assembleRelease
 
       - name: Prepare versioned APK & changelog

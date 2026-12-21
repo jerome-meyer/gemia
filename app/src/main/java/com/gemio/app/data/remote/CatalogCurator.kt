@@ -31,11 +31,17 @@ enum class MoodGenreFilter(val label: String) {
     ROMANCE("Romance")
 }
 
-enum class EraFilter(val label: String) {
-    ANY("Toutes époques"),
-    RECENT("Récent (2023–2026)"),
-    MODERN("Années 2010–2022"),
-    CLASSIC("Classiques (< 2010)")
+enum class EraFilter(val label: String, val gte: String?, val lte: String?) {
+    ANY("Toutes époques", null, null),
+    RECENT("Récent (2023+)", "2023-01-01", null),
+    Y2020_2022("2020–2022", "2020-01-01", "2022-12-31"),
+    Y2017_2019("2017–2019", "2017-01-01", "2019-12-31"),
+    Y2013_2016("2013–2016", "2013-01-01", "2016-12-31"),
+    Y2010_2012("2010–2012", "2010-01-01", "2012-12-31"),
+    Y2000S("Années 2000", "2000-01-01", "2009-12-31"),
+    Y1990S("Années 90", "1990-01-01", "1999-12-31"),
+    Y1980S("Années 80", "1980-01-01", "1989-12-31"),
+    OLDER("Avant 1980", null, "1979-12-31")
 }
 
 enum class DiscoveryStyleFilter(val label: String, val hint: String) {
@@ -45,11 +51,12 @@ enum class DiscoveryStyleFilter(val label: String, val hint: String) {
     SHORT("Format court", "Film < 1h40 / Série rapide")
 }
 
+/** Filtres multi-sélection : un ensemble vide signifie « peu importe ». */
 data class RecommendationFilters(
-    val format: CatalogCategory = CatalogCategory.ALL,
-    val mood: MoodGenreFilter = MoodGenreFilter.ANY,
-    val era: EraFilter = EraFilter.ANY,
-    val style: DiscoveryStyleFilter = DiscoveryStyleFilter.BALANCED
+    val formats: Set<CatalogCategory> = emptySet(),
+    val moods: Set<MoodGenreFilter> = emptySet(),
+    val eras: Set<EraFilter> = emptySet(),
+    val styles: Set<DiscoveryStyleFilter> = emptySet()
 )
 
 data class CuratedShelf(
@@ -523,26 +530,24 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) return@coroutineScope emptyList()
 
-        if (surpriseMe || filters.format == CatalogCategory.ALL) {
-            val types = listOf(MediaType.MOVIE, MediaType.TV, MediaType.ANIME)
-            val merged = types.map { type ->
-                async {
-                    runCatching {
-                        fetchSingleTypeRecommendations(cleanKey, type, filters, surpriseMe).take(10)
-                    }.getOrDefault(emptyList())
-                }
-            }.awaitAll().flatten()
-            return@coroutineScope merged.shuffled(Random(System.nanoTime()))
+        val selectedTypes = filters.formats.mapNotNull {
+            when (it) {
+                CatalogCategory.MOVIE -> MediaType.MOVIE
+                CatalogCategory.TV -> MediaType.TV
+                CatalogCategory.ANIME -> MediaType.ANIME
+                CatalogCategory.ALL -> null
+            }
         }
-
-        val targetType = when (filters.format) {
-            CatalogCategory.MOVIE -> MediaType.MOVIE
-            CatalogCategory.TV -> MediaType.TV
-            CatalogCategory.ANIME -> MediaType.ANIME
-            CatalogCategory.ALL -> MediaType.MOVIE
-        }
-        fetchSingleTypeRecommendations(cleanKey, targetType, filters, false)
-            .shuffled(Random(System.nanoTime()))
+        val types = if (surpriseMe || selectedTypes.isEmpty()) {
+            listOf(MediaType.MOVIE, MediaType.TV, MediaType.ANIME)
+        } else selectedTypes
+        types.map { type ->
+            async {
+                runCatching {
+                    fetchSingleTypeRecommendations(cleanKey, type, filters, surpriseMe)
+                }.getOrDefault(emptyList())
+            }
+        }.awaitAll().flatten().shuffled(Random(System.nanoTime()))
     }
 
     private suspend fun fetchSingleTypeRecommendations(
@@ -553,14 +558,12 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
     ): List<MediaItem> {
         val isMovie = chosenType == MediaType.MOVIE
         val endpoint = if (isMovie) "discover/movie" else "discover/tv"
-        val randomPage = if (surpriseMe) Random.nextInt(1, 5) else Random.nextInt(1, 3)
 
         val todayIso = LocalDate.now().toString()
         val dateLteKey = if (isMovie) "primary_release_date.lte" else "first_air_date.lte"
         val params = linkedMapOf(
             "include_adult" to "false",
-            "page" to randomPage.toString(),
-            "sort_by" to "popularity.desc",
+            "sort_by" to DISCOVERY_SORTS.random(),
             dateLteKey to todayIso
         )
 
@@ -573,22 +576,22 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
         }
 
         if (!surpriseMe) {
-            mapMoodToTmdbGenres(filters.mood, chosenType)?.let { moodGenres ->
-                genreParts += moodGenres.replace(',', '|')
-            }
+            // Plusieurs ambiances = OU logique (comédie OU drame…)
+            val moodIds = filters.moods
+                .mapNotNull { mapMoodToTmdbGenres(it, chosenType) }
+                .flatMap { it.split(',') }
+                .distinct()
+            if (moodIds.isNotEmpty()) genreParts += moodIds.joinToString("|")
 
             val dateGteKey = if (isMovie) "primary_release_date.gte" else "first_air_date.gte"
-            when (filters.era) {
-                EraFilter.RECENT -> params[dateGteKey] = "2023-01-01"
-                EraFilter.MODERN -> {
-                    params[dateGteKey] = "2010-01-01"
-                    params[dateLteKey] = "2022-12-31"
-                }
-                EraFilter.CLASSIC -> params[dateLteKey] = "2009-12-31"
-                EraFilter.ANY -> Unit
+            // Plusieurs époques : TMDB ne gère pas les plages disjointes, on en tire une par requête
+            filters.eras.filter { it != EraFilter.ANY }.randomOrNull()?.let { era ->
+                era.gte?.let { params[dateGteKey] = it }
+                era.lte?.let { params[dateLteKey] = it }
             }
 
-            when (filters.style) {
+            val style = filters.styles.randomOrNull() ?: DiscoveryStyleFilter.BALANCED
+            when (style) {
                 DiscoveryStyleFilter.CROWD_PLEASER -> {
                     params["vote_average.gte"] = "7.7"
                     params["vote_count.gte"] = if (chosenType == MediaType.ANIME) "150" else "900"
@@ -610,29 +613,39 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
                 }
             }
         } else {
-            params["vote_average.gte"] = "7.4"
-            params["vote_count.gte"] = if (chosenType == MediaType.ANIME) "120" else "450"
+            // Mode Surprise : tout le catalogue correctement noté, pas seulement les tendances
+            params["vote_average.gte"] = "6.8"
+            params["vote_count.gte"] = if (chosenType == MediaType.ANIME) "50" else "150"
         }
 
         if (genreParts.isNotEmpty()) {
             params["with_genres"] = genreParts.joinToString(",")
         }
 
-        var items = tmdbApi.fetchCatalogPage(
-            apiKey = apiKey,
-            path = endpoint,
-            params = params,
-            forcedType = chosenType,
-            excludeAnime = chosenType == MediaType.TV
-        )
-        if (items.isEmpty() && randomPage > 1) {
-            items = tmdbApi.fetchCatalogPage(
-                apiKey = apiKey,
-                path = endpoint,
-                params = params + ("page" to "1"),
-                forcedType = chosenType,
-                excludeAnime = chosenType == MediaType.TV
+        // Tirage d'une page au hasard sur TOUT le catalogue correspondant (TMDB plafonne à 500 pages)
+        val signature = endpoint + params.toSortedMap().toString()
+        val knownTotal = totalPagesCache[signature]
+        val items: List<MediaItem>
+        if (knownTotal == null) {
+            val (firstItems, total) = tmdbApi.fetchCatalogPageWithTotal(
+                apiKey, endpoint, params + ("page" to "1"), chosenType, chosenType == MediaType.TV
             )
+            val capped = total.coerceIn(1, 500)
+            totalPagesCache[signature] = capped
+            items = if (capped > 1) {
+                val page = Random.nextInt(1, capped + 1)
+                if (page == 1) firstItems else tmdbApi.fetchCatalogPage(
+                    apiKey, endpoint, params + ("page" to page.toString()), chosenType, chosenType == MediaType.TV
+                ).ifEmpty { firstItems }
+            } else firstItems
+        } else {
+            val page = Random.nextInt(1, knownTotal + 1)
+            items = tmdbApi.fetchCatalogPage(
+                apiKey, endpoint, params + ("page" to page.toString()), chosenType, chosenType == MediaType.TV
+            ).ifEmpty {
+                totalPagesCache.remove(signature)
+                tmdbApi.fetchCatalogPage(apiKey, endpoint, params + ("page" to "1"), chosenType, chosenType == MediaType.TV)
+            }
         }
         return items.filter {
             (!it.posterPath.isNullOrBlank() || !it.backdropPath.isNullOrBlank()) &&
@@ -641,6 +654,11 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
     }
 
     companion object {
+        private val DISCOVERY_SORTS = listOf(
+            "popularity.desc", "vote_average.desc", "vote_count.desc"
+        )
+        private val totalPagesCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
         fun computeTimeSeed(
             manualOffset: Int = 0,
             nowMillis: Long = System.currentTimeMillis(),

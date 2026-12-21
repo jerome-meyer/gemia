@@ -46,6 +46,28 @@ const FORMAT_OPTIONS: { id: CatalogCategory; label: string }[] = [
   { id: 'ANIME', label: 'Animé' },
 ];
 
+
+const DISCOVERY_HISTORY_KEY = 'gemio.discoveryHistory';
+const DISCOVERY_HISTORY_MAX = 5000;
+
+function loadDiscoveryHistory(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DISCOVERY_HISTORY_KEY);
+    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDiscoveryHistory(keys: Set<string>): void {
+  try {
+    const arr = Array.from(keys).slice(-DISCOVERY_HISTORY_MAX);
+    localStorage.setItem(DISCOVERY_HISTORY_KEY, JSON.stringify(arr));
+  } catch {
+    /* stockage indisponible : on ignore */
+  }
+}
+
 export function RecommendModal({
   open,
   tmdbApiKey,
@@ -66,7 +88,7 @@ export function RecommendModal({
   const [revealSeq, setRevealSeq] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
-  const seenInSessionRef = useRef<Set<string>>(new Set());
+  const seenInSessionRef = useRef<Set<string>>(loadDiscoveryHistory());
   const rollIdRef = useRef(0);
 
   const rollSuggestion = useCallback(
@@ -105,16 +127,22 @@ export function RecommendModal({
         }
 
         if (!chosen) {
-          const fetched = await fetchRecommendationPool(
-            tmdbApiKey,
-            targetFilters,
-            targetMode === 'surprise',
-            demoMode,
-          );
-          const fresh = fetched.filter((item) => {
-            const k = `${item.mediaType}:${item.id}`;
-            return !seenInSessionRef.current.has(k) && !watchedKeys.has(k);
-          });
+          // Jusqu'à 4 tirages de pages aléatoires pour trouver des titres jamais proposés
+          let fetched: MediaItem[] = [];
+          let fresh: MediaItem[] = [];
+          for (let attempt = 0; attempt < 4 && fresh.length === 0; attempt++) {
+            fetched = await fetchRecommendationPool(
+              tmdbApiKey,
+              targetFilters,
+              targetMode === 'surprise',
+              demoMode,
+            );
+            fresh = fetched.filter((item) => {
+              const k = `${item.mediaType}:${item.id}`;
+              return !seenInSessionRef.current.has(k) && !watchedKeys.has(k);
+            });
+            if (demoMode) break;
+          }
           const usable = fresh.length > 0 ? fresh : fetched;
           if (usable.length === 0) {
             errMsg = 'Aucun titre trouvé avec ces critères. Essayez d’élargir un filtre.';
@@ -140,7 +168,10 @@ export function RecommendModal({
         setPool([]);
         setError(errMsg);
       } else {
-        seenInSessionRef.current.add(`${chosen.mediaType}:${chosen.id}`);
+        const pickedKey = `${chosen.mediaType}:${chosen.id}`;
+        seenInSessionRef.current.delete(pickedKey);
+        seenInSessionRef.current.add(pickedKey);
+        saveDiscoveryHistory(seenInSessionRef.current);
         setCurrentPick(chosen);
         setPool(nextPool);
         setRevealSeq((prev) => prev + 1);
@@ -187,11 +218,24 @@ export function RecommendModal({
   if (!open) return null;
 
   // En mode filtré, cliquer sur un filtre ne relance pas le tirage : on attend le bouton dédié
-  const selectFilter = <K extends keyof RecommendationFilters>(
+  // Multi-sélection : l'option « peu importe » (ALL/ANY) vide la liste, les autres se cumulent
+  const toggleFilter = <K extends keyof RecommendationFilters>(
     key: K,
-    val: RecommendationFilters[K],
+    val: RecommendationFilters[K][number],
   ) => {
-    setFilters((prev) => ({ ...prev, [key]: val }));
+    setFilters((prev) => {
+      if (val === 'ALL' || val === 'ANY') return { ...prev, [key]: [] };
+      const list = prev[key] as string[];
+      const next = list.includes(val) ? list.filter((v) => v !== val) : [...list, val];
+      return { ...prev, [key]: next };
+    });
+  };
+  const isSelected = <K extends keyof RecommendationFilters>(
+    key: K,
+    val: RecommendationFilters[K][number],
+  ) => {
+    const list = filters[key] as string[];
+    return val === 'ALL' || val === 'ANY' ? list.length === 0 : list.includes(val);
   };
 
   const backdrop = currentPick ? tmdbBackdrop(currentPick.backdropPath) : null;
@@ -456,6 +500,9 @@ export function RecommendModal({
           {mode === 'filtered' ? (
             /* Étape 1 filtrée : panneau de filtres propre + bouton Lancer le tirage */
             <div className="space-y-4 rounded-2xl bg-[#14141a] p-5 sm:p-6 border border-white/[0.08]">
+              <p className="text-[0.8rem] text-white/55">
+                Combinez librement : touchez plusieurs options dans chaque section.
+              </p>
               <div>
                 <div className="mb-1.5 text-[0.72rem] font-bold uppercase tracking-wide text-white/55">
                   Format
@@ -465,8 +512,8 @@ export function RecommendModal({
                     <FilterChip
                       key={opt.id}
                       label={opt.label}
-                      selected={filters.format === opt.id}
-                      onClick={() => selectFilter('format', opt.id)}
+                      selected={isSelected('formats', opt.id)}
+                      onClick={() => toggleFilter('formats', opt.id)}
                     />
                   ))}
                 </div>
@@ -481,8 +528,8 @@ export function RecommendModal({
                     <FilterChip
                       key={opt.id}
                       label={opt.label}
-                      selected={filters.mood === opt.id}
-                      onClick={() => selectFilter('mood', opt.id)}
+                      selected={isSelected('moods', opt.id)}
+                      onClick={() => toggleFilter('moods', opt.id)}
                     />
                   ))}
                 </div>
@@ -497,8 +544,8 @@ export function RecommendModal({
                     <FilterChip
                       key={opt.id}
                       label={opt.label}
-                      selected={filters.era === opt.id}
-                      onClick={() => selectFilter('era', opt.id)}
+                      selected={isSelected('eras', opt.id)}
+                      onClick={() => toggleFilter('eras', opt.id)}
                     />
                   ))}
                 </div>
@@ -513,8 +560,8 @@ export function RecommendModal({
                     <FilterChip
                       key={opt.id}
                       label={`${opt.label} (${opt.hint})`}
-                      selected={filters.style === opt.id}
-                      onClick={() => selectFilter('style', opt.id)}
+                      selected={isSelected('styles', opt.id)}
+                      onClick={() => toggleFilter('styles', opt.id)}
                     />
                   ))}
                 </div>

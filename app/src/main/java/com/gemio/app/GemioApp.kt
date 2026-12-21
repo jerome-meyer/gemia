@@ -33,6 +33,7 @@ class AppContainer(private val app: Application) {
     val animeMetadataClient: AnimeMetadataClient = AnimeMetadataClient(okHttpClient)
     val tmdbApi: TmdbApi = TmdbApi(okHttpClient, animeMetadataClient)
     val catalogCurator: CatalogCurator = CatalogCurator(tmdbApi)
+    val discoveryHistory: com.gemio.app.data.repository.DiscoveryHistoryStore = com.gemio.app.data.repository.DiscoveryHistoryStore(app)
     val torBoxApi: TorBoxApi = TorBoxApi(okHttpClient)
     val allDebridApi: AllDebridApi = AllDebridApi(okHttpClient)
     val stremioAddonClient: StremioAddonClient = StremioAddonClient(okHttpClient, animeMetadataClient)

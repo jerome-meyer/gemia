@@ -140,7 +140,7 @@ fun RecommendSheet(
     var revealStage by remember { mutableStateOf(RevealStage.IDLE) }
     var revealSeq by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
-    val seenInSession = remember { mutableStateListOf<String>() }
+    val seenInSession = remember { mutableStateListOf<String>().apply { addAll(container.discoveryHistory.snapshot()) } }
 
     val tmdbKey = settings?.tmdbApiKey?.trim().orEmpty()
 
@@ -183,17 +183,23 @@ fun RecommendSheet(
 
             if (chosen == null) {
                 runCatching {
-                    container.catalogCurator.fetchRecommendationPool(
-                        apiKey = tmdbKey,
-                        filters = targetFilters,
-                        surpriseMe = targetMode == RecommenderMode.SURPRISE
-                    )
-                }.onSuccess { fetched ->
-                    val fresh = fetched.filter { item ->
-                        val k = "${item.mediaType.name}:${item.id}"
-                        k !in seenInSession && k !in watchedKeys
+                    // Jusqu'à 4 tirages de pages aléatoires pour trouver des titres jamais proposés
+                    var fetched: List<MediaItem> = emptyList()
+                    var fresh: List<MediaItem> = emptyList()
+                    repeat(4) {
+                        if (fresh.isNotEmpty()) return@repeat
+                        fetched = container.catalogCurator.fetchRecommendationPool(
+                            apiKey = tmdbKey,
+                            filters = targetFilters,
+                            surpriseMe = targetMode == RecommenderMode.SURPRISE
+                        )
+                        fresh = fetched.filter { item ->
+                            val k = "${item.mediaType.name}:${item.id}"
+                            k !in seenInSession && k !in watchedKeys
+                        }
                     }
-                    val usable = fresh.ifEmpty { fetched }
+                    fresh.ifEmpty { fetched }
+                }.onSuccess { usable ->
                     if (usable.isEmpty()) {
                         errMsg = "Aucun titre trouvé avec ces critères. Essayez d’élargir un filtre."
                     } else {
@@ -220,7 +226,9 @@ fun RecommendSheet(
                 error = errMsg
                 revealStage = RevealStage.IDLE
             } else {
-                seenInSession += "${chosen!!.mediaType.name}:${chosen!!.id}"
+                val pickedKey = "${chosen!!.mediaType.name}:${chosen!!.id}"
+                seenInSession += pickedKey
+                container.discoveryHistory.add(pickedKey)
                 currentPick = chosen
                 pool = nextPool
                 revealStage = RevealStage.REVEALED
@@ -535,13 +543,22 @@ fun RecommendSheet(
                                     .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
+                                Text(
+                                    text = "Combinez librement : touchez plusieurs options dans chaque section.",
+                                    color = GemioColors.TextMuted,
+                                    fontSize = 12.sp
+                                )
                                 FilterSection("FORMAT") {
                                     CatalogCategory.entries.forEach { cat ->
                                         val label = if (cat == CatalogCategory.ALL) "Tout" else cat.label
                                         RecommendChip(
                                             label = label,
-                                            selected = filters.format == cat,
-                                            onClick = { filters = filters.copy(format = cat) }
+                                            selected = if (cat == CatalogCategory.ALL) filters.formats.isEmpty() else cat in filters.formats,
+                                            onClick = {
+                                                filters = filters.copy(
+                                                    formats = if (cat == CatalogCategory.ALL) emptySet() else filters.formats.toggle(cat)
+                                                )
+                                            }
                                         )
                                     }
                                 }
@@ -550,8 +567,12 @@ fun RecommendSheet(
                                     MoodGenreFilter.entries.forEach { mood ->
                                         RecommendChip(
                                             label = mood.label,
-                                            selected = filters.mood == mood,
-                                            onClick = { filters = filters.copy(mood = mood) }
+                                            selected = if (mood == MoodGenreFilter.ANY) filters.moods.isEmpty() else mood in filters.moods,
+                                            onClick = {
+                                                filters = filters.copy(
+                                                    moods = if (mood == MoodGenreFilter.ANY) emptySet() else filters.moods.toggle(mood)
+                                                )
+                                            }
                                         )
                                     }
                                 }
@@ -560,8 +581,12 @@ fun RecommendSheet(
                                     EraFilter.entries.forEach { era ->
                                         RecommendChip(
                                             label = era.label,
-                                            selected = filters.era == era,
-                                            onClick = { filters = filters.copy(era = era) }
+                                            selected = if (era == EraFilter.ANY) filters.eras.isEmpty() else era in filters.eras,
+                                            onClick = {
+                                                filters = filters.copy(
+                                                    eras = if (era == EraFilter.ANY) emptySet() else filters.eras.toggle(era)
+                                                )
+                                            }
                                         )
                                     }
                                 }
@@ -570,8 +595,8 @@ fun RecommendSheet(
                                     DiscoveryStyleFilter.entries.forEach { style ->
                                         RecommendChip(
                                             label = "${style.label} (${style.hint})",
-                                            selected = filters.style == style,
-                                            onClick = { filters = filters.copy(style = style) }
+                                            selected = style in filters.styles,
+                                            onClick = { filters = filters.copy(styles = filters.styles.toggle(style)) }
                                         )
                                     }
                                 }
@@ -1179,3 +1204,5 @@ private fun RecommendChip(
         )
     }
 }
+
+private fun <T> Set<T>.toggle(item: T): Set<T> = if (item in this) this - item else this + item

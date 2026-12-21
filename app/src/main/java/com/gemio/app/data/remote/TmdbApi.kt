@@ -23,7 +23,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 @Serializable
 private data class TmdbPagedResponse(
-    val results: List<TmdbMediaDto> = emptyList()
+    val results: List<TmdbMediaDto> = emptyList(),
+    @SerialName("total_pages") val totalPages: Int = 1
 )
 
 @Serializable
@@ -159,6 +160,28 @@ class TmdbApi(
         if (apiKey.isBlank()) error("Clé API TMDB vide")
         executeString(buildRequest(apiKey, "configuration"))
         "Connexion TMDB validée ✓"
+    }
+
+    /** Comme fetchCatalogPage mais renvoie aussi le nombre total de pages TMDB. */
+    suspend fun fetchCatalogPageWithTotal(
+        apiKey: String,
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        forcedType: MediaType? = null,
+        excludeAnime: Boolean = false
+    ): Pair<List<MediaItem>, Int> {
+        val raw = executeString(buildRequest(apiKey, path, params))
+        val resp = json.decodeFromString<TmdbPagedResponse>(raw)
+        val items = resp.results.mapNotNull { dto ->
+            if (excludeAnime && dto.isAnimeHeuristic()) return@mapNotNull null
+            val resolvedType = forcedType ?: when (dto.mediaType) {
+                "movie" -> MediaType.MOVIE
+                "tv" -> if (dto.isAnimeHeuristic()) MediaType.ANIME else MediaType.TV
+                else -> return@mapNotNull null
+            }
+            dto.toDomain(resolvedType)
+        }
+        return items to resp.totalPages
     }
 
     suspend fun fetchCatalogPage(

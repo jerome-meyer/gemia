@@ -32,22 +32,33 @@ export type MoodGenreFilter =
   | 'HORROR'
   | 'ROMANCE';
 
-export type EraFilter = 'ANY' | 'RECENT' | 'MODERN' | 'CLASSIC';
+export type EraFilter =
+  | 'ANY'
+  | 'RECENT'
+  | 'Y2020_2022'
+  | 'Y2017_2019'
+  | 'Y2013_2016'
+  | 'Y2010_2012'
+  | 'Y2000S'
+  | 'Y1990S'
+  | 'Y1980S'
+  | 'OLDER';
 
 export type DiscoveryStyleFilter = 'BALANCED' | 'CROWD_PLEASER' | 'HIDDEN_GEM' | 'SHORT';
 
+/** Filtres multi-sélection : un tableau vide signifie « peu importe ». */
 export interface RecommendationFilters {
-  format: CatalogCategory; // ALL | MOVIE | TV | ANIME
-  mood: MoodGenreFilter;
-  era: EraFilter;
-  style: DiscoveryStyleFilter;
+  formats: CatalogCategory[]; // MOVIE | TV | ANIME
+  moods: MoodGenreFilter[];
+  eras: EraFilter[];
+  styles: DiscoveryStyleFilter[];
 }
 
 export const DEFAULT_RECOMMEND_FILTERS: RecommendationFilters = {
-  format: 'ALL',
-  mood: 'ANY',
-  era: 'ANY',
-  style: 'BALANCED',
+  formats: [],
+  moods: [],
+  eras: [],
+  styles: [],
 };
 
 export const MOOD_OPTIONS: { id: MoodGenreFilter; label: string }[] = [
@@ -63,12 +74,22 @@ export const MOOD_OPTIONS: { id: MoodGenreFilter; label: string }[] = [
   { id: 'ROMANCE', label: 'Romance' },
 ];
 
-export const ERA_OPTIONS: { id: EraFilter; label: string }[] = [
+export const ERA_OPTIONS: { id: EraFilter; label: string; from?: number; to?: number }[] = [
   { id: 'ANY', label: 'Toutes époques' },
-  { id: 'RECENT', label: 'Récent (2023–2026)' },
-  { id: 'MODERN', label: 'Années 2010–2022' },
-  { id: 'CLASSIC', label: 'Classiques (< 2010)' },
+  { id: 'RECENT', label: 'Récent (2023+)', from: 2023 },
+  { id: 'Y2020_2022', label: '2020–2022', from: 2020, to: 2022 },
+  { id: 'Y2017_2019', label: '2017–2019', from: 2017, to: 2019 },
+  { id: 'Y2013_2016', label: '2013–2016', from: 2013, to: 2016 },
+  { id: 'Y2010_2012', label: '2010–2012', from: 2010, to: 2012 },
+  { id: 'Y2000S', label: 'Années 2000', from: 2000, to: 2009 },
+  { id: 'Y1990S', label: 'Années 90', from: 1990, to: 1999 },
+  { id: 'Y1980S', label: 'Années 80', from: 1980, to: 1989 },
+  { id: 'OLDER', label: 'Avant 1980', to: 1979 },
 ];
+
+function pickRandom<T>(arr: T[]): T | undefined {
+  return arr.length ? arr[Math.floor(Math.random() * arr.length)] : undefined;
+}
 
 export const STYLE_OPTIONS: { id: DiscoveryStyleFilter; label: string; hint: string }[] = [
   { id: 'BALANCED', label: 'Bien notés', hint: 'Note ≥ 7.0' },
@@ -640,6 +661,9 @@ function matchesDemoMood(item: MediaItem, mood: MoodGenreFilter): boolean {
   }
 }
 
+const DISCOVERY_SORTS = ['popularity.desc', 'vote_average.desc', 'vote_count.desc'];
+const totalPagesCache = new Map<string, number>();
+
 async function fetchSingleTypeRecommendations(
   apiKey: string,
   chosenType: MediaType,
@@ -648,16 +672,12 @@ async function fetchSingleTypeRecommendations(
 ): Promise<MediaItem[]> {
   const isMovie = chosenType === 'MOVIE';
   const endpoint = isMovie ? 'discover/movie' : 'discover/tv';
-  const randomPage = surpriseMe
-    ? Math.floor(Math.random() * 4) + 1
-    : Math.floor(Math.random() * 2) + 1;
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const dateLteKey = isMovie ? 'primary_release_date.lte' : 'first_air_date.lte';
   const params: Record<string, string> = {
     include_adult: 'false',
-    page: String(randomPage),
-    sort_by: 'popularity.desc',
+    sort_by: DISCOVERY_SORTS[Math.floor(Math.random() * DISCOVERY_SORTS.length)],
     [dateLteKey]: todayIso,
   };
 
@@ -671,32 +691,33 @@ async function fetchSingleTypeRecommendations(
   }
 
   if (!surpriseMe) {
-    const moodGenres = mapMoodToTmdbGenres(filters.mood, chosenType);
-    if (moodGenres) {
-      // Utilise '|' (OU logique TMDB) au sein de l'ambiance, combiné en ET (',') avec Animation si Animé
-      const normalizedMood = moodGenres.replace(/,/g, '|');
-      genreParts.push(normalizedMood);
-    }
+    // Plusieurs ambiances = OU logique TMDB ('|'), combiné en ET (',') avec Animation si Animé
+    const moodIds = Array.from(
+      new Set(
+        filters.moods
+          .map((m) => mapMoodToTmdbGenres(m, chosenType))
+          .filter((g): g is string => !!g)
+          .flatMap((g) => g.split(',')),
+      ),
+    );
+    if (moodIds.length) genreParts.push(moodIds.join('|'));
 
+    // Plusieurs époques : TMDB ne gère pas les plages disjointes, on en tire une par requête
     const dateGteKey = isMovie ? 'primary_release_date.gte' : 'first_air_date.gte';
-    if (filters.era === 'RECENT') {
-      params[dateGteKey] = '2023-01-01';
-    } else if (filters.era === 'MODERN') {
-      params[dateGteKey] = '2010-01-01';
-      params[dateLteKey] = '2022-12-31';
-    } else if (filters.era === 'CLASSIC') {
-      params[dateLteKey] = '2009-12-31';
-    }
+    const era = ERA_OPTIONS.find((o) => o.id === pickRandom(filters.eras.filter((e) => e !== 'ANY')));
+    if (era?.from) params[dateGteKey] = `${era.from}-01-01`;
+    if (era?.to) params[dateLteKey] = `${era.to}-12-31`;
 
-    if (filters.style === 'CROWD_PLEASER') {
+    const style = pickRandom(filters.styles) ?? 'BALANCED';
+    if (style === 'CROWD_PLEASER') {
       params['vote_average.gte'] = '7.7';
       params['vote_count.gte'] = chosenType === 'ANIME' ? '150' : '900';
-    } else if (filters.style === 'HIDDEN_GEM') {
+    } else if (style === 'HIDDEN_GEM') {
       params['vote_average.gte'] = '7.4';
       params['vote_count.gte'] = '90';
       params['vote_count.lte'] = '2500';
       params.sort_by = 'vote_average.desc';
-    } else if (filters.style === 'SHORT') {
+    } else if (style === 'SHORT') {
       params['with_runtime.lte'] = isMovie ? '102' : '32';
       params['vote_average.gte'] = '6.9';
       params['vote_count.gte'] = '120';
@@ -706,18 +727,34 @@ async function fetchSingleTypeRecommendations(
     }
   } else {
     // Mode "Sans idée" : exige une vraie qualité pour ne jamais décevoir
-    params['vote_average.gte'] = '7.4';
-    params['vote_count.gte'] = chosenType === 'ANIME' ? '120' : '450';
+    // Mode Surprise : tout le catalogue correctement noté, pas seulement les tendances
+    params['vote_average.gte'] = '6.8';
+    params['vote_count.gte'] = chosenType === 'ANIME' ? '50' : '150';
   }
 
   if (genreParts.length > 0) {
     params.with_genres = genreParts.join(',');
   }
 
-  let data = await tmdbFetch<{ results: TmdbDto[] }>(apiKey, endpoint, params);
-  // Si la page aléatoire dépasse le nombre de pages d'un filtre pointu, retombe sur la page 1
-  if ((!data.results || data.results.length === 0) && randomPage > 1) {
-    data = await tmdbFetch<{ results: TmdbDto[] }>(apiKey, endpoint, { ...params, page: '1' });
+  // Tirage d'une page au hasard sur TOUT le catalogue correspondant (TMDB plafonne à 500 pages)
+  type Paged = { results: TmdbDto[]; total_pages?: number };
+  const signature = endpoint + JSON.stringify(Object.entries(params).sort());
+  let total = totalPagesCache.get(signature);
+  let data: Paged;
+  if (total === undefined) {
+    const first = await tmdbFetch<Paged>(apiKey, endpoint, { ...params, page: '1' });
+    total = Math.min(Math.max(first.total_pages ?? 1, 1), 500);
+    totalPagesCache.set(signature, total);
+    const page = Math.floor(Math.random() * total) + 1;
+    data = page === 1 ? first : await tmdbFetch<Paged>(apiKey, endpoint, { ...params, page: String(page) });
+    if (!data.results?.length) data = first;
+  } else {
+    const page = Math.floor(Math.random() * total) + 1;
+    data = await tmdbFetch<Paged>(apiKey, endpoint, { ...params, page: String(page) });
+    if (!data.results?.length) {
+      totalPagesCache.delete(signature);
+      data = await tmdbFetch<Paged>(apiKey, endpoint, { ...params, page: '1' });
+    }
   }
 
   return (data.results ?? [])
@@ -744,21 +781,25 @@ export async function fetchRecommendationPool(
   if (demoMode || !apiKey.trim()) {
     const all = [...DEMO_MOVIES, ...DEMO_SERIES, ...DEMO_ANIME];
     const byType =
-      surpriseMe || filters.format === 'ALL'
+      surpriseMe || filters.formats.length === 0
         ? all
-        : all.filter((item) => item.mediaType === filters.format);
+        : all.filter((item) => filters.formats.includes(item.mediaType as CatalogCategory));
 
     if (surpriseMe) {
       return seededShuffle(byType, Math.floor(Math.random() * 100_000));
     }
 
     const strict = byType.filter((item) => {
-      if (!matchesDemoMood(item, filters.mood)) return false;
+      if (filters.moods.length && !filters.moods.some((m) => matchesDemoMood(item, m))) return false;
       const year = Number(item.releaseYear ?? 0);
-      if (filters.era === 'RECENT' && year < 2023) return false;
-      if (filters.era === 'MODERN' && (year < 2010 || year > 2022)) return false;
-      if (filters.era === 'CLASSIC' && year >= 2010) return false;
-      if (filters.style === 'CROWD_PLEASER' && item.voteAverage < 8.4) return false;
+      if (filters.eras.length) {
+        const ok = filters.eras.some((id) => {
+          const o = ERA_OPTIONS.find((e) => e.id === id);
+          return !o || ((o.from === undefined || year >= o.from) && (o.to === undefined || year <= o.to));
+        });
+        if (!ok) return false;
+      }
+      if (filters.styles.length === 1 && filters.styles[0] === 'CROWD_PLEASER' && item.voteAverage < 8.4) return false;
       return true;
     });
 
@@ -766,21 +807,15 @@ export async function fetchRecommendationPool(
     return seededShuffle(pool, Math.floor(Math.random() * 100_000));
   }
 
-  // En mode Sans idée ou Format = Tout, mélange réellement Films, Séries et Animés
-  if (surpriseMe || filters.format === 'ALL') {
-    const types: MediaType[] = ['MOVIE', 'TV', 'ANIME'];
-    const settled = await Promise.allSettled(
-      types.map((t) => fetchSingleTypeRecommendations(apiKey, t, filters, surpriseMe)),
-    );
-    const merged: MediaItem[] = [];
-    for (const res of settled) {
-      if (res.status === 'fulfilled') {
-        merged.push(...res.value.slice(0, 10));
-      }
-    }
-    return seededShuffle(merged, Math.floor(Math.random() * 1_000_000));
+  // Mélange réellement les formats choisis (tous si aucun)
+  const chosen = filters.formats.filter((f): f is MediaType => f !== 'ALL') as MediaType[];
+  const types: MediaType[] = surpriseMe || chosen.length === 0 ? ['MOVIE', 'TV', 'ANIME'] : chosen;
+  const settled = await Promise.allSettled(
+    types.map((t) => fetchSingleTypeRecommendations(apiKey, t, filters, surpriseMe)),
+  );
+  const merged: MediaItem[] = [];
+  for (const res of settled) {
+    if (res.status === 'fulfilled') merged.push(...res.value);
   }
-
-  const mapped = await fetchSingleTypeRecommendations(apiKey, filters.format, filters, false);
-  return seededShuffle(mapped, Math.floor(Math.random() * 1_000_000));
+  return seededShuffle(merged, Math.floor(Math.random() * 1_000_000));
 }
