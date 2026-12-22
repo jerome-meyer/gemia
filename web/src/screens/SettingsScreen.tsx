@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronRight,
   Circle,
   ExternalLink,
   Eye,
@@ -32,7 +33,9 @@ import {
   getPlayersForCurrentPlatform,
 } from '../engine/iosPlayers.ts';
 import { formatBytes } from '../engine/streamParser.ts';
+import { getTasteSummary } from '../engine/tastePreferences.ts';
 import { resolveActiveDebridProvider } from '../store/useGemioStore.ts';
+import { TastePreferencesPage } from '../components/TastePreferencesView.tsx';
 import {
   debridProviderLabel,
   type AppSettings,
@@ -79,6 +82,7 @@ export function SettingsScreen({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [newAddonUrl, setNewAddonUrl] = useState('');
   const [traktCode, setTraktCode] = useState<TraktDeviceCode | null>(null);
+  const [tasteSubpageOpen, setTasteSubpageOpen] = useState(false);
 
   const savedTimerRef = useRef<number | null>(null);
   const platform = useMemo(() => detectClientPlatform(), []);
@@ -293,6 +297,24 @@ export function SettingsScreen({
   const hasAllDebrid = Boolean(effectiveSettings.allDebridApiKey.trim());
   const hasTmdb = Boolean(effectiveSettings.tmdbApiKey.trim());
 
+  if (tasteSubpageOpen) {
+    return (
+      <TastePreferencesPage
+        preferences={settings.tastePreferences}
+        onChange={(next) =>
+          patchAndNotify(
+            { tastePreferences: next, hasCompletedTasteOnboarding: true },
+            'Préférences enregistrées',
+          )
+        }
+        onBack={() => {
+          setTasteSubpageOpen(false);
+          window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-dvh pt-16 md:pt-20 pb-40 md:pb-20">
       <div className="mx-auto max-w-4xl">
@@ -327,6 +349,28 @@ export function SettingsScreen({
         </div>
 
         <div className="space-y-5 px-4 pt-5 md:px-8">
+          {/* Accès dédié : Goûts & Catégories */}
+          <button
+            type="button"
+            onClick={() => {
+              setTasteSubpageOpen(true);
+              window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+            }}
+            className="fluid-press flex w-full items-center justify-between gap-4 rounded-[20px] border border-white/[0.1] bg-[#14141a] p-4 md:p-5 text-left transition-colors hover:border-white/20 hover:bg-[#191922]"
+          >
+            <div className="flex items-center gap-3.5">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#E50914]/18 text-[#ff5a63]">
+                <SlidersHorizontal className="h-5 w-5" />
+              </span>
+              <div>
+                <div className="text-[1rem] font-bold text-white">Goûts &amp; Catégories</div>
+                <div className="mt-0.5 text-[0.8rem] text-white/60">
+                  {getTasteSummary(settings.tastePreferences)}
+                </div>
+              </div>
+            </div>
+            <ChevronRight className="h-5 w-5 shrink-0 text-white/50" />
+          </button>
           {/* Résumé rapide d'état de configuration */}
           <div className="ios26-surface-card rounded-[20px] px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-[0.78rem]">
             <StatusPill

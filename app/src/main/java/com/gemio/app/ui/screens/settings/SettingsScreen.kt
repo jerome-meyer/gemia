@@ -3,7 +3,12 @@ package com.gemio.app.ui.screens.settings
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,14 +23,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
@@ -86,6 +94,7 @@ fun SettingsScreen(
     container: AppContainer,
     isTv: Boolean,
     scrollToTopTrigger: Int = 0,
+    onOpenTastePreferences: () -> Unit = {},
     onUpdateFound: ((AppUpdateInfo) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -195,6 +204,71 @@ fun SettingsScreen(
                             contentDescription = "Afficher ou masquer les clés",
                             tint = Color.White,
                             modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            // 0. Catalogue & Préférences (Goûts & Catégories)
+            item(key = "section_taste_preferences") {
+                val tasteInteraction = remember { MutableInteractionSource() }
+                val tasteFocused by tasteInteraction.collectIsFocusedAsState()
+                val cardShape = RoundedCornerShape(18.dp)
+                Column {
+                    SettingsSectionOverline("Catalogue & Personnalisation")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(cardShape)
+                            .background(if (tasteFocused) Color(0xFF1F1F28) else GemioColors.SurfaceGrouped)
+                            .border(
+                                BorderStroke(
+                                    if (tasteFocused) 2.dp else 1.dp,
+                                    if (tasteFocused) Color.White else Color(0x18FFFFFF)
+                                ),
+                                cardShape
+                            )
+                            .clickable(
+                                interactionSource = tasteInteraction,
+                                indication = null,
+                                onClick = onOpenTastePreferences
+                            )
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(GemioColors.NetflixRed.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = GemioColors.NetflixRedSoft,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Goûts & Catégories",
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = settings.tastePreferences.summaryText(),
+                                color = GemioColors.TextSecondary,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Ouvrir Goûts & Catégories",
+                            tint = GemioColors.TextSecondary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }

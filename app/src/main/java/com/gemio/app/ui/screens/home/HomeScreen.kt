@@ -81,6 +81,7 @@ import com.gemio.app.data.remote.CatalogCategory
 import com.gemio.app.data.remote.DynamicCatalogPayload
 import com.gemio.app.domain.model.MediaItem
 import com.gemio.app.domain.model.MediaType
+import com.gemio.app.domain.model.TastePreferences
 import com.gemio.app.ui.components.ContinueWatchingCard
 import com.gemio.app.ui.components.PosterCard
 import com.gemio.app.ui.components.TopTenShelf
@@ -143,9 +144,18 @@ fun HomeScreen(
         label = "hero_header_alpha"
     )
 
+    val taste = settings?.tastePreferences ?: TastePreferences.DEFAULT
+    val visibleCategories = remember(taste) { taste.visibleCatalogCategories() }
+
     var activeCategoryName by rememberSaveable { mutableStateOf(CatalogCategory.ALL.name) }
-    val activeCategory = remember(activeCategoryName) {
-        runCatching { CatalogCategory.valueOf(activeCategoryName) }.getOrDefault(CatalogCategory.ALL)
+    val activeCategory = remember(activeCategoryName, taste) {
+        val parsed = runCatching { CatalogCategory.valueOf(activeCategoryName) }.getOrDefault(CatalogCategory.ALL)
+        taste.resolveActiveCatalogCategory(parsed)
+    }
+    LaunchedEffect(activeCategory) {
+        if (activeCategoryName != activeCategory.name) {
+            activeCategoryName = activeCategory.name
+        }
     }
     var rotationOffset by rememberSaveable { mutableIntStateOf(0) }
     var heroIdx by remember { mutableIntStateOf(0) }
@@ -153,11 +163,13 @@ fun HomeScreen(
     var error by remember { mutableStateOf<String?>(null) }
 
     val tmdbKey = settings?.tmdbApiKey?.trim().orEmpty()
-    val cacheKey = remember(tmdbKey, activeCategory, rotationOffset) {
+    val tasteSignature = remember(taste) { taste.signature() }
+    val cacheKey = remember(tmdbKey, activeCategory, rotationOffset, tasteSignature) {
         AppContainer.DynamicCatalogCacheKey(
             keySignature = tmdbKey.hashCode(),
             category = activeCategory,
-            rotationOffset = rotationOffset
+            rotationOffset = rotationOffset,
+            tasteSignature = tasteSignature
         )
     }
     var catalog by remember { mutableStateOf<DynamicCatalogPayload?>(null) }
@@ -179,7 +191,8 @@ fun HomeScreen(
                 container.catalogCurator.loadDynamicCatalog(
                     apiKey = tmdbKey,
                     category = activeCategory,
-                    manualOffset = rotationOffset
+                    manualOffset = rotationOffset,
+                    taste = taste
                 )
             }.onSuccess { payload ->
                 container.cachedDynamicCatalogs[cacheKey] = payload
@@ -261,6 +274,7 @@ fun HomeScreen(
                         activeIndex = safeHeroIdx,
                         heroRankInTopTen = heroRankInTopTen,
                         activeCategory = activeCategory,
+                        visibleCategories = visibleCategories,
                         headerAlpha = heroHeaderAlpha,
                         isFavorite = heroItem.uniqueKey in favoriteKeys,
                         horizontalPad = horizontalPad,
@@ -294,6 +308,7 @@ fun HomeScreen(
                         )
                         CategoryFilterPillsRow(
                             activeCategory = activeCategory,
+                            visibleCategories = visibleCategories,
                             horizontalPad = horizontalPad,
                             onSelectCategory = { activeCategoryName = it.name }
                         )
@@ -584,6 +599,7 @@ fun HomeScreen(
         ) {
             CompactStickyHomeHeader(
                 activeCategory = activeCategory,
+                visibleCategories = visibleCategories,
                 horizontalPad = horizontalPad,
                 onScrollTop = {
                     scope.launch { listState.animateScrollToItem(0) }
@@ -602,6 +618,7 @@ fun HomeScreen(
 @Composable
 private fun CompactStickyHomeHeader(
     activeCategory: CatalogCategory,
+    visibleCategories: List<CatalogCategory>,
     horizontalPad: Dp,
     onScrollTop: () -> Unit,
     onSelectCategory: (CatalogCategory) -> Unit,
@@ -634,22 +651,24 @@ private fun CompactStickyHomeHeader(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(CatalogCategory.entries) { cat ->
-                    val selected = cat == activeCategory
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (selected) Color.White else Color(0x1AFFFFFF))
-                            .clickable { onSelectCategory(cat) }
-                            .padding(horizontal = 11.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = cat.label,
-                            color = if (selected) Color.Black else Color(0xD6FFFFFF),
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1
-                        )
+                if (visibleCategories.size > 1) {
+                    items(visibleCategories) { cat ->
+                        val selected = cat == activeCategory
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (selected) Color.White else Color(0x1AFFFFFF))
+                                .clickable { onSelectCategory(cat) }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = cat.label,
+                                color = if (selected) Color.Black else Color(0xD6FFFFFF),
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -754,14 +773,16 @@ private fun NetflixTopBarRow(
 @Composable
 private fun CategoryFilterPillsRow(
     activeCategory: CatalogCategory,
+    visibleCategories: List<CatalogCategory>,
     horizontalPad: Dp,
     onSelectCategory: (CatalogCategory) -> Unit
 ) {
+    if (visibleCategories.size <= 1) return
     LazyRow(
         contentPadding = PaddingValues(horizontal = horizontalPad),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(CatalogCategory.entries) { cat ->
+        items(visibleCategories) { cat ->
             val selected = cat == activeCategory
             Box(
                 modifier = Modifier
@@ -793,6 +814,7 @@ private fun NetflixHeroBillboard(
     activeIndex: Int,
     heroRankInTopTen: Int?,
     activeCategory: CatalogCategory,
+    visibleCategories: List<CatalogCategory>,
     headerAlpha: Float,
     isFavorite: Boolean,
     horizontalPad: Dp,
@@ -856,12 +878,13 @@ private fun NetflixHeroBillboard(
         ) {
             NetflixTopBarRow(
                 horizontalPad = horizontalPad,
-                onLogoClick = { onSelectCategory(CatalogCategory.ALL) },
+                onLogoClick = { onSelectCategory(visibleCategories.first()) },
                 onOpenSearch = onOpenSearch,
                 onOpenRecommender = onOpenRecommender
             )
             CategoryFilterPillsRow(
                 activeCategory = activeCategory,
+                visibleCategories = visibleCategories,
                 horizontalPad = horizontalPad,
                 onSelectCategory = onSelectCategory
             )

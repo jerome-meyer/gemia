@@ -1,5 +1,27 @@
 export type MediaType = 'MOVIE' | 'TV' | 'ANIME';
 
+export type TasteGenre =
+  | 'ACTION'
+  | 'THRILLER'
+  | 'SCIFI'
+  | 'COMEDY'
+  | 'DRAMA'
+  | 'FANTASY'
+  | 'CRIME'
+  | 'HORROR'
+  | 'ROMANCE'
+  | 'DOCUMENTARY'
+  | 'ANIMATION_FAMILY'
+  | 'MYSTERY'
+  | 'WAR_HISTORY';
+
+export interface TastePreferences {
+  hiddenCategories: MediaType[];
+  preferredCategories: MediaType[];
+  hiddenGenres: TasteGenre[];
+  preferredGenres: TasteGenre[];
+}
+
 export type DebridProvider = 'torbox' | 'alldebrid';
 
 export interface MediaItem {
@@ -157,6 +179,8 @@ export interface AppSettings {
   requireFrOrEnSub: boolean;
   minResolution: number;
   corsProxyUrl: string;
+  tastePreferences: TastePreferences;
+  hasCompletedTasteOnboarding: boolean;
 }
 
 export interface WatchProgressEntry {

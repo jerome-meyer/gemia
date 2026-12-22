@@ -60,7 +60,8 @@ class AppContainer(private val app: Application) {
     data class DynamicCatalogCacheKey(
         val keySignature: Int,
         val category: CatalogCategory,
-        val rotationOffset: Int
+        val rotationOffset: Int,
+        val tasteSignature: Int = 0
     )
 
     // Cache mémoire léger pour le catalogue dynamique rotatif (évite de recharger TMDB à chaque retour d'onglet)

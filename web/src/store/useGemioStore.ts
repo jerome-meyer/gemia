@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DEFAULT_TORRENTIO_URL } from '../api/stremio.ts';
+import {
+  DEFAULT_TASTE_PREFERENCES,
+  normalizeTastePreferences,
+} from '../engine/tastePreferences.ts';
 import type {
   AppSettings,
   DebridProvider,
@@ -42,6 +46,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   requireFrOrEnSub: true,
   minResolution: 480,
   corsProxyUrl: '',
+  tastePreferences: DEFAULT_TASTE_PREFERENCES,
+  hasCompletedTasteOnboarding: false,
 };
 
 /**
@@ -74,6 +80,9 @@ function sanitizeSettingsPatch(patch: Partial<AppSettings>): Partial<AppSettings
     if (typeof val === 'string') {
       (cleaned as Record<string, unknown>)[key] = val.trim();
     }
+  }
+  if (cleaned.tastePreferences !== undefined) {
+    cleaned.tastePreferences = normalizeTastePreferences(cleaned.tastePreferences);
   }
   return cleaned;
 }

@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gemio.app.AppContainer
 import com.gemio.app.domain.model.MediaItem
 import com.gemio.app.domain.model.MediaType
+import com.gemio.app.domain.model.TastePreferences
 import com.gemio.app.ui.components.PosterCard
 import com.gemio.app.ui.theme.GemioColors
 import com.gemio.app.ui.theme.LiquidGlassChip
@@ -168,18 +169,19 @@ fun SearchScreen(
         isLoading = false
     }
 
+    val taste = settings?.tastePreferences ?: TastePreferences.DEFAULT
+
     val filteredResults = remember(results, selectedType) {
         if (selectedType == null) results else results.filter { it.mediaType == selectedType }
     }
 
-    val filteredShelves = remember(discoverShelves, selectedType) {
-        if (selectedType == null) {
-            discoverShelves
-        } else {
-            discoverShelves.mapNotNull { (title, items) ->
-                val matching = items.filter { it.mediaType == selectedType }
-                if (matching.isEmpty()) null else title to matching
+    val filteredShelves = remember(discoverShelves, selectedType, taste) {
+        discoverShelves.mapNotNull { (title, items) ->
+            val allowed = items.filter { item ->
+                TastePreferences.isItemAllowed(item, taste) &&
+                    (selectedType == null || item.mediaType == selectedType)
             }
+            if (allowed.isEmpty()) null else title to allowed
         }
     }
 

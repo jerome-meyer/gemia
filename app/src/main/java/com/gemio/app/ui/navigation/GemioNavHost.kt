@@ -65,6 +65,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gemio.app.AppContainer
 import com.gemio.app.domain.model.MediaType
 import com.gemio.app.ui.components.RecommendSheet
@@ -73,6 +74,8 @@ import com.gemio.app.ui.screens.home.HomeScreen
 import com.gemio.app.ui.screens.library.LibraryScreen
 import com.gemio.app.ui.screens.search.SearchScreen
 import com.gemio.app.ui.screens.settings.SettingsScreen
+import com.gemio.app.ui.screens.settings.TasteOnboardingOverlay
+import com.gemio.app.ui.screens.settings.TastePreferencesSettingsScreen
 import com.gemio.app.ui.theme.AppleSprings
 import com.gemio.app.ui.theme.GemioColors
 import com.gemio.app.ui.theme.LocalHazeState
@@ -112,6 +115,7 @@ fun GemioRootShell(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(initialValue = null)
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateDownloading by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf<Int?>(null) }
@@ -218,12 +222,20 @@ fun GemioRootShell(
                             container = container,
                             isTv = isTv,
                             scrollToTopTrigger = scrollToTopTriggers["settings"] ?: 0,
+                            onOpenTastePreferences = { navController.navigate("taste_settings") },
                             onUpdateFound = { info ->
                                 updateError = null
                                 updateDownloading = false
                                 updateProgress = null
                                 availableUpdate = info
                             }
+                        )
+                    }
+                    composable("taste_settings") {
+                        TastePreferencesSettingsScreen(
+                            container = container,
+                            isTv = isTv,
+                            onBack = { navController.popBackStack() }
                         )
                     }
                     composable(
@@ -282,6 +294,25 @@ fun GemioRootShell(
             onOpenDetail = { id, type -> navController.navigate("detail/${type.name}/$id") },
             onOpenSettings = { navigateTopLevel("settings") }
         )
+
+        // Parcours de premier lancement (Goûts & Catégories) affiché une seule fois
+        val currentSettings = settings
+        if (currentSettings != null && !currentSettings.hasCompletedTasteOnboarding) {
+            TasteOnboardingOverlay(
+                initialPreferences = currentSettings.tastePreferences,
+                isTv = isTv,
+                onSaveAndFinish = { prefs ->
+                    scope.launch {
+                        container.settingsRepository.saveTastePreferences(prefs, markOnboardingCompleted = true)
+                    }
+                },
+                onSkip = {
+                    scope.launch {
+                        container.settingsRepository.completeTasteOnboarding()
+                    }
+                }
+            )
+        }
 
         availableUpdate?.let { update ->
             UpdateDialog(

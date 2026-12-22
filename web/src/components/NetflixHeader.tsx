@@ -6,6 +6,7 @@ import type { NavTab } from './LiquidGlassNav.tsx';
 interface NetflixHeaderProps {
   activeTab: NavTab;
   activeCategory: CatalogCategory;
+  visibleCategories: CatalogCategory[];
   searchQuery: string;
   isConfigured: boolean;
   recommenderOpen?: boolean;
@@ -26,6 +27,7 @@ const CATEGORY_LINKS: { id: CatalogCategory; label: string }[] = [
 export function NetflixHeader({
   activeTab,
   activeCategory,
+  visibleCategories,
   searchQuery,
   isConfigured,
   recommenderOpen = false,
@@ -37,6 +39,7 @@ export function NetflixHeader({
 }: NetflixHeaderProps) {
   const [scrolled, setScrolled] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const visibleCategoryLinks = CATEGORY_LINKS.filter((c) => visibleCategories.includes(c.id));
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 20);
@@ -75,7 +78,7 @@ export function NetflixHeader({
           {/* Wordmark Cinéma GEMIO */}
           <button
             type="button"
-            onClick={() => onSelectCategory('ALL')}
+            onClick={() => onSelectCategory(visibleCategories[0] ?? 'ALL')}
             className="fluid-press shrink-0 text-left"
             aria-label="Gemio Accueil"
           >
@@ -89,7 +92,7 @@ export function NetflixHeader({
             aria-label="Catégories catalogue"
             className="hidden lg:flex items-center gap-1"
           >
-            {CATEGORY_LINKS.map((cat) => {
+            {visibleCategoryLinks.map((cat) => {
               const selected = activeTab === 'home' && activeCategory === cat.id;
               return (
                 <button
@@ -212,9 +215,9 @@ export function NetflixHeader({
         </div>
 
         {/* Pilules de filtre Films / Séries / Animés sur Mobile & Tablette */}
-        {activeTab === 'home' && (
+        {activeTab === 'home' && visibleCategoryLinks.length > 1 && (
           <div className="lg:hidden no-scrollbar flex items-center gap-2 overflow-x-auto px-4 pb-2.5">
-            {CATEGORY_LINKS.map((cat) => {
+            {visibleCategoryLinks.map((cat) => {
               const selected = activeCategory === cat.id;
               return (
                 <button

@@ -11,9 +11,14 @@ import type { NavTab } from './components/LiquidGlassNav.tsx';
 import { NativeVideoModal } from './components/NativeVideoModal.tsx';
 import { NetflixHeader } from './components/NetflixHeader.tsx';
 import { RecommendModal } from './components/RecommendModal.tsx';
+import { TasteOnboardingModal } from './components/TastePreferencesView.tsx';
 import { UpdateModal } from './components/UpdateModal.tsx';
 import { DEMO_DETAIL, DEMO_MOVIES, DEMO_PLAYBACK } from './data/demoData.ts';
 import { getDesktopBridge } from './engine/desktopBridge.ts';
+import {
+  getVisibleCatalogCategories,
+  resolveActiveCatalogCategory,
+} from './engine/tastePreferences.ts';
 import { DetailScreen } from './screens/DetailScreen.tsx';
 import { HomeScreen } from './screens/HomeScreen.tsx';
 import { LibraryScreen } from './screens/LibraryScreen.tsx';
@@ -61,6 +66,19 @@ export function App() {
     return 'home';
   });
   const [activeCategory, setActiveCategory] = useState<CatalogCategory>('ALL');
+  const visibleCategories = useMemo(
+    () => getVisibleCatalogCategories(store.settings.tastePreferences),
+    [store.settings.tastePreferences],
+  );
+  const effectiveActiveCategory = useMemo(
+    () => resolveActiveCatalogCategory(activeCategory, store.settings.tastePreferences),
+    [activeCategory, store.settings.tastePreferences],
+  );
+  useEffect(() => {
+    if (activeCategory !== effectiveActiveCategory) {
+      setActiveCategory(effectiveActiveCategory);
+    }
+  }, [activeCategory, effectiveActiveCategory]);
   const [searchQuery, setSearchQuery] = useState('');
   const [recommenderOpen, setRecommenderOpen] = useState(() => preview === 'recommend');
 
@@ -492,7 +510,8 @@ export function App() {
       {!selectedTarget && (
         <NetflixHeader
           activeTab={activeTab}
-          activeCategory={activeCategory}
+          activeCategory={effectiveActiveCategory}
+          visibleCategories={visibleCategories}
           searchQuery={searchQuery}
           isConfigured={isFullyConfigured}
           recommenderOpen={recommenderOpen}
@@ -508,7 +527,7 @@ export function App() {
         <div className={selectedTarget || activeTab !== 'home' ? 'hidden' : 'block'}>
           <HomeScreen
             settings={store.settings}
-            category={activeCategory}
+            category={effectiveActiveCategory}
             continueWatching={store.continueWatching}
             onRemoveProgress={store.removeProgress}
             isFavorite={store.isFavorite}
@@ -593,6 +612,7 @@ export function App() {
       <RecommendModal
         open={recommenderOpen}
         tmdbApiKey={store.settings.tmdbApiKey}
+        tastePreferences={store.settings.tastePreferences}
         demoMode={demoMode}
         watchedKeys={watchedKeys}
         isFavorite={store.isFavorite}
@@ -676,6 +696,20 @@ export function App() {
           setDesktopErrorMsg(null);
         }}
       />
+
+      {!demoMode && !store.settings.hasCompletedTasteOnboarding && (
+        <TasteOnboardingModal
+          open
+          initialPreferences={store.settings.tastePreferences}
+          onSaveAndFinish={(prefs) =>
+            store.updateSettings({
+              tastePreferences: prefs,
+              hasCompletedTasteOnboarding: true,
+            })
+          }
+          onSkip={() => store.updateSettings({ hasCompletedTasteOnboarding: true })}
+        />
+      )}
 
       {availableUpdate && (
         <UpdateModal

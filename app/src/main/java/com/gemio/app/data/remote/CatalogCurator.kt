@@ -3,6 +3,8 @@ package com.gemio.app.data.remote
 import com.gemio.app.domain.engine.ReleaseAvailabilityEvaluator
 import com.gemio.app.domain.model.MediaItem
 import com.gemio.app.domain.model.MediaType
+import com.gemio.app.domain.model.TasteGenre
+import com.gemio.app.domain.model.TastePreferences
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -74,17 +76,22 @@ data class DynamicCatalogPayload(
     val seedUsed: Int
 )
 
-private data class ShelfRecipe(
+internal data class ShelfRecipe(
     val id: String,
     val title: String,
     val subtitle: String? = null,
     val categories: Set<CatalogCategory>,
     val endpoint: String,
     val mediaType: MediaType,
+    val isAnimeShelf: Boolean = false,
+    val genres: Set<TasteGenre> = emptySet(),
     val excludeAnime: Boolean = false,
     val maxPage: Int = 3,
     val params: (oneYearAgo: String) -> Map<String, String>
-)
+) {
+    val effectiveCategory: MediaType
+        get() = if (isAnimeShelf) MediaType.ANIME else mediaType
+}
 
 class CatalogCurator(private val tmdbApi: TmdbApi) {
 
@@ -124,6 +131,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.MOVIE),
             endpoint = "discover/movie",
             mediaType = MediaType.MOVIE,
+            genres = setOf(TasteGenre.THRILLER, TasteGenre.MYSTERY),
             maxPage = 3,
             params = {
                 mapOf(
@@ -161,6 +169,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.MOVIE),
             endpoint = "discover/movie",
             mediaType = MediaType.MOVIE,
+            genres = setOf(TasteGenre.SCIFI),
             maxPage = 3,
             params = {
                 mapOf(
@@ -178,6 +187,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.MOVIE),
             endpoint = "discover/movie",
             mediaType = MediaType.MOVIE,
+            genres = setOf(TasteGenre.ACTION),
             maxPage = 3,
             params = { oneYearAgo ->
                 mapOf(
@@ -197,6 +207,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.MOVIE),
             endpoint = "discover/movie",
             mediaType = MediaType.MOVIE,
+            genres = setOf(TasteGenre.THRILLER, TasteGenre.DRAMA, TasteGenre.CRIME),
             maxPage = 2,
             params = {
                 mapOf(
@@ -214,6 +225,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.MOVIE),
             endpoint = "discover/movie",
             mediaType = MediaType.MOVIE,
+            genres = setOf(TasteGenre.COMEDY),
             maxPage = 3,
             params = {
                 mapOf(
@@ -249,6 +261,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.MOVIE),
             endpoint = "discover/movie",
             mediaType = MediaType.MOVIE,
+            genres = setOf(TasteGenre.HORROR),
             maxPage = 3,
             params = {
                 mapOf(
@@ -302,6 +315,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.TV),
             endpoint = "discover/tv",
             mediaType = MediaType.TV,
+            genres = setOf(TasteGenre.CRIME, TasteGenre.MYSTERY),
             excludeAnime = true,
             maxPage = 3,
             params = {
@@ -320,6 +334,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.TV),
             endpoint = "discover/tv",
             mediaType = MediaType.TV,
+            genres = setOf(TasteGenre.SCIFI, TasteGenre.FANTASY),
             excludeAnime = true,
             maxPage = 2,
             params = {
@@ -357,6 +372,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.ANIME),
             endpoint = "discover/tv",
             mediaType = MediaType.ANIME,
+            isAnimeShelf = true,
             maxPage = 2,
             params = { oneYearAgo ->
                 mapOf(
@@ -374,6 +390,8 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.ANIME),
             endpoint = "discover/tv",
             mediaType = MediaType.ANIME,
+            isAnimeShelf = true,
+            genres = setOf(TasteGenre.ACTION),
             maxPage = 3,
             params = {
                 mapOf(
@@ -392,6 +410,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             categories = setOf(CatalogCategory.ALL, CatalogCategory.ANIME),
             endpoint = "discover/tv",
             mediaType = MediaType.ANIME,
+            isAnimeShelf = true,
             maxPage = 3,
             params = {
                 mapOf(
@@ -410,6 +429,7 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             endpoint = "discover/movie",
             // IMPORTANT : discover/movie renvoie des IDs de FILMS TMDB (/movie/{id})
             mediaType = MediaType.MOVIE,
+            isAnimeShelf = true,
             maxPage = 2,
             params = {
                 mapOf(
@@ -427,13 +447,16 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
     suspend fun loadDynamicCatalog(
         apiKey: String,
         category: CatalogCategory,
-        manualOffset: Int = 0
+        manualOffset: Int = 0,
+        taste: TastePreferences = TastePreferences.DEFAULT
     ): DynamicCatalogPayload = coroutineScope {
         val cleanKey = apiKey.trim()
+        val safeTaste = taste.normalized()
+        val effectiveCategory = safeTaste.resolveActiveCatalogCategory(category)
         val (seed, label) = computeTimeSeed(manualOffset)
         val oneYearAgo = LocalDate.now().minusDays(365).toString()
 
-        val dailyTrending: List<MediaItem> = when (category) {
+        val dailyTrending: List<MediaItem> = when (effectiveCategory) {
             CatalogCategory.MOVIE -> tmdbApi.fetchCatalogPage(
                 apiKey = cleanKey,
                 path = "trending/movie/day",
@@ -461,16 +484,9 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
                 path = "trending/all/day",
                 forcedType = null
             )
-        }
+        }.filter { TastePreferences.isItemAllowed(it, safeTaste) }
 
-        val releasedDaily = dailyTrending.filterNot { ReleaseAvailabilityEvaluator.isFutureIsoDate(it.releaseDate) }
-        val dailyBase = if (releasedDaily.size >= 6) releasedDaily else dailyTrending
-        val withBackdrop = dailyBase.filter { !it.backdropPath.isNullOrBlank() }
-        val heroPool = seededShuffle(withBackdrop.take(10), seed).take(6)
-        val topTenToday = dailyBase.filter { !it.posterPath.isNullOrBlank() }.take(10)
-
-        val eligibleRecipes = recipes.filter { category in it.categories }
-        val pickedRecipes = seededShuffle(eligibleRecipes, seed).take(7)
+        val pickedRecipes = selectRecipesForTaste(recipes, effectiveCategory, safeTaste, seed)
 
         val shelves = pickedRecipes.mapIndexed { idx, recipe ->
             async {
@@ -478,10 +494,21 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
                     apiKey = cleanKey,
                     recipe = recipe,
                     seed = seed + idx * 17,
-                    oneYearAgo = oneYearAgo
+                    oneYearAgo = oneYearAgo,
+                    taste = safeTaste
                 )
             }
         }.awaitAll().filterNotNull()
+
+        val shelfFallbackItems = shelves.flatMap { it.items }.distinctBy { it.uniqueKey }
+        val releasedDaily = dailyTrending.filterNot { ReleaseAvailabilityEvaluator.isFutureIsoDate(it.releaseDate) }
+        val dailyBase = if (releasedDaily.size >= 4) releasedDaily else dailyTrending
+        val combinedPool = (dailyBase + shelfFallbackItems).distinctBy { it.uniqueKey }
+
+        val withBackdrop = dailyBase.filter { !it.backdropPath.isNullOrBlank() }
+            .ifEmpty { combinedPool.filter { !it.backdropPath.isNullOrBlank() } }
+        val heroPool = seededShuffle(withBackdrop.take(10), seed).take(6)
+        val topTenToday = combinedPool.filter { !it.posterPath.isNullOrBlank() }.take(10)
 
         DynamicCatalogPayload(
             heroPool = heroPool.ifEmpty { topTenToday.take(5) },
@@ -496,19 +523,38 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
         apiKey: String,
         recipe: ShelfRecipe,
         seed: Int,
-        oneYearAgo: String
+        oneYearAgo: String,
+        taste: TastePreferences
     ): CuratedShelf? = runCatching {
         val page = (abs(seed + recipe.id.length * 13) % recipe.maxPage) + 1
-        val params = recipe.params(oneYearAgo) + ("page" to page.toString())
+        val rawParams = recipe.params(oneYearAgo).toMutableMap()
+        rawParams["page"] = page.toString()
+
+        if (recipe.endpoint.startsWith("discover/")) {
+            val extraWithout = TastePreferences.buildTmdbWithoutGenres(
+                targetType = recipe.effectiveCategory,
+                prefs = taste,
+                includeHiddenGenres = true
+            )
+            if (extraWithout.isNotEmpty()) {
+                val existing = rawParams["without_genres"].orEmpty()
+                    .split(',')
+                    .mapNotNull { it.trim().toIntOrNull() }
+                    .toSet()
+                rawParams["without_genres"] = (existing + extraWithout).joinToString(",")
+            }
+        }
+
         val items = tmdbApi.fetchCatalogPage(
             apiKey = apiKey,
             path = recipe.endpoint,
-            params = params,
+            params = rawParams,
             forcedType = recipe.mediaType,
             excludeAnime = recipe.excludeAnime
         ).filter {
             !it.posterPath.isNullOrBlank() &&
-                !ReleaseAvailabilityEvaluator.isFutureIsoDate(it.releaseDate)
+                !ReleaseAvailabilityEvaluator.isFutureIsoDate(it.releaseDate) &&
+                TastePreferences.isItemAllowed(it, taste)
         }
 
         if (items.size < 4) return null
@@ -525,11 +571,13 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
     suspend fun fetchRecommendationPool(
         apiKey: String,
         filters: RecommendationFilters,
-        surpriseMe: Boolean
+        surpriseMe: Boolean,
+        taste: TastePreferences = TastePreferences.DEFAULT
     ): List<MediaItem> = coroutineScope {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) return@coroutineScope emptyList()
 
+        val safeTaste = taste.normalized()
         val selectedTypes = filters.formats.mapNotNull {
             when (it) {
                 CatalogCategory.MOVIE -> MediaType.MOVIE
@@ -538,13 +586,22 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
                 CatalogCategory.ALL -> null
             }
         }
-        val types = if (surpriseMe || selectedTypes.isEmpty()) {
-            listOf(MediaType.MOVIE, MediaType.TV, MediaType.ANIME)
-        } else selectedTypes
+        val hasExplicitFormats = !surpriseMe && selectedTypes.isNotEmpty()
+        val hasExplicitMoods = !surpriseMe && filters.moods.any { it != MoodGenreFilter.ANY }
+
+        val types = if (hasExplicitFormats) selectedTypes else safeTaste.activeCategories
         types.map { type ->
             async {
                 runCatching {
-                    fetchSingleTypeRecommendations(cleanKey, type, filters, surpriseMe)
+                    fetchSingleTypeRecommendations(
+                        apiKey = cleanKey,
+                        chosenType = type,
+                        filters = filters,
+                        surpriseMe = surpriseMe,
+                        taste = safeTaste,
+                        ignoreHiddenCategories = hasExplicitFormats,
+                        ignoreHiddenGenres = hasExplicitMoods
+                    )
                 }.getOrDefault(emptyList())
             }
         }.awaitAll().flatten().shuffled(Random(System.nanoTime()))
@@ -554,7 +611,10 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
         apiKey: String,
         chosenType: MediaType,
         filters: RecommendationFilters,
-        surpriseMe: Boolean
+        surpriseMe: Boolean,
+        taste: TastePreferences,
+        ignoreHiddenCategories: Boolean,
+        ignoreHiddenGenres: Boolean
     ): List<MediaItem> {
         val isMovie = chosenType == MediaType.MOVIE
         val endpoint = if (isMovie) "discover/movie" else "discover/tv"
@@ -571,8 +631,15 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
         if (chosenType == MediaType.ANIME) {
             genreParts += "16"
             params["with_original_language"] = "ja"
-        } else if (chosenType == MediaType.TV) {
-            params["without_genres"] = "16"
+        }
+
+        val withoutIds = TastePreferences.buildTmdbWithoutGenres(
+            targetType = chosenType,
+            prefs = taste,
+            includeHiddenGenres = !ignoreHiddenGenres
+        )
+        if (withoutIds.isNotEmpty()) {
+            params["without_genres"] = withoutIds.joinToString(",")
         }
 
         if (!surpriseMe) {
@@ -649,7 +716,13 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
         }
         return items.filter {
             (!it.posterPath.isNullOrBlank() || !it.backdropPath.isNullOrBlank()) &&
-                !ReleaseAvailabilityEvaluator.isFutureIsoDate(it.releaseDate)
+                !ReleaseAvailabilityEvaluator.isFutureIsoDate(it.releaseDate) &&
+                TastePreferences.isItemAllowed(
+                    item = it,
+                    prefs = taste,
+                    ignoreHiddenCategories = ignoreHiddenCategories,
+                    ignoreHiddenGenres = ignoreHiddenGenres
+                )
         }
     }
 
@@ -658,6 +731,30 @@ class CatalogCurator(private val tmdbApi: TmdbApi) {
             "popularity.desc", "vote_average.desc", "vote_count.desc"
         )
         private val totalPagesCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+        internal fun selectRecipesForTaste(
+            allRecipes: List<ShelfRecipe>,
+            category: CatalogCategory,
+            taste: TastePreferences,
+            seed: Int,
+            limit: Int = 7
+        ): List<ShelfRecipe> {
+            val eligible = allRecipes.filter { recipe ->
+                category in recipe.categories &&
+                    recipe.effectiveCategory !in taste.hiddenCategories &&
+                    !(recipe.genres.isNotEmpty() && recipe.genres.all { it in taste.hiddenGenres })
+            }
+            if (eligible.isEmpty()) return emptyList()
+
+            val shuffled = seededShuffle(eligible, seed)
+            val scored = shuffled.sortedByDescending { recipe ->
+                var score = 0
+                if (recipe.effectiveCategory in taste.preferredCategories) score += 2
+                score += recipe.genres.count { it in taste.preferredGenres } * 3
+                score
+            }
+            return scored.take(limit)
+        }
 
         fun computeTimeSeed(
             manualOffset: Int = 0,

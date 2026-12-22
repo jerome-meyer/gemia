@@ -29,7 +29,9 @@ data class AppSettings(
     val externalPlayerPackage: String = "",
     val autoQualityByNetwork: Boolean = true,
     val requireFrOrEnSub: Boolean = true,
-    val minResolution: Int = 480
+    val minResolution: Int = 480,
+    val tastePreferences: TastePreferences = TastePreferences.DEFAULT,
+    val hasCompletedTasteOnboarding: Boolean = false
 ) {
     val isTorBoxConfigured: Boolean get() = torBoxApiKey.isNotBlank()
     val isAllDebridConfigured: Boolean get() = allDebridApiKey.isNotBlank()

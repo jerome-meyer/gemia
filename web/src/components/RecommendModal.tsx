@@ -21,15 +21,21 @@ import {
   type RecommendationFilters,
 } from '../api/catalogCurator.ts';
 import {
+  getTasteSignature,
+  isItemAllowedByTaste,
+} from '../engine/tastePreferences.ts';
+import {
   mediaTypeLabel,
   tmdbBackdrop,
   tmdbPoster,
   type MediaItem,
+  type TastePreferences,
 } from '../types/models.ts';
 
 interface RecommendModalProps {
   open: boolean;
   tmdbApiKey: string;
+  tastePreferences: TastePreferences;
   demoMode: boolean;
   watchedKeys: Set<string>;
   isFavorite: (id: number, type: MediaItem['mediaType']) => boolean;
@@ -71,6 +77,7 @@ function saveDiscoveryHistory(keys: Set<string>): void {
 export function RecommendModal({
   open,
   tmdbApiKey,
+  tastePreferences,
   demoMode,
   watchedKeys,
   isFavorite,
@@ -90,6 +97,15 @@ export function RecommendModal({
 
   const seenInSessionRef = useRef<Set<string>>(loadDiscoveryHistory());
   const rollIdRef = useRef(0);
+  const tasteSignature = getTasteSignature(tastePreferences);
+
+  useEffect(() => {
+    setPool([]);
+    setCurrentPick((prev) =>
+      prev && !isItemAllowedByTaste(prev, tastePreferences) ? null : prev,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tasteSignature]);
 
   const rollSuggestion = useCallback(
     async (
@@ -136,6 +152,7 @@ export function RecommendModal({
               targetFilters,
               targetMode === 'surprise',
               demoMode,
+              tastePreferences,
             );
             fresh = fetched.filter((item) => {
               const k = `${item.mediaType}:${item.id}`;
@@ -177,7 +194,8 @@ export function RecommendModal({
         setRevealSeq((prev) => prev + 1);
       }
     },
-    [demoMode, tmdbApiKey, watchedKeys],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [demoMode, tasteSignature, tmdbApiKey, watchedKeys],
   );
 
   // Premier tirage automatique dès l'ouverture en mode Surprends-moi

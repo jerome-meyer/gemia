@@ -7,6 +7,7 @@ import com.gemio.app.core.security.SecureVault
 import com.gemio.app.domain.model.AppSettings
 import com.gemio.app.domain.model.DebridProvider
 import com.gemio.app.domain.model.PlayerMode
+import com.gemio.app.domain.model.TastePreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,7 +48,14 @@ class SettingsRepository(
             externalPlayerPackage = prefs[SecureVault.KEY_EXTERNAL_PLAYER_PACKAGE].orEmpty(),
             autoQualityByNetwork = prefs[SecureVault.KEY_AUTO_QUALITY_BY_NETWORK] ?: true,
             requireFrOrEnSub = prefs[SecureVault.KEY_REQUIRE_FR_OR_EN_SUB] ?: true,
-            minResolution = prefs[SecureVault.KEY_MIN_RESOLUTION] ?: 480
+            minResolution = prefs[SecureVault.KEY_MIN_RESOLUTION] ?: 480,
+            tastePreferences = TastePreferences(
+                hiddenCategories = TastePreferences.parseCategories(prefs[SecureVault.KEY_HIDDEN_CATEGORIES]),
+                preferredCategories = TastePreferences.parseCategories(prefs[SecureVault.KEY_PREFERRED_CATEGORIES]),
+                hiddenGenres = TastePreferences.parseGenres(prefs[SecureVault.KEY_HIDDEN_GENRES]),
+                preferredGenres = TastePreferences.parseGenres(prefs[SecureVault.KEY_PREFERRED_GENRES])
+            ).normalized(),
+            hasCompletedTasteOnboarding = prefs[SecureVault.KEY_TASTE_ONBOARDING_DONE] ?: false
         )
     }.shareIn(repoScope, SharingStarted.WhileSubscribed(5_000L), replay = 1)
 
@@ -103,6 +111,25 @@ class SettingsRepository(
     suspend fun setAutoQualityByNetwork(enabled: Boolean) = vault.putPlain(SecureVault.KEY_AUTO_QUALITY_BY_NETWORK, enabled)
     suspend fun setRequireFrOrEnSub(enabled: Boolean) = vault.putPlain(SecureVault.KEY_REQUIRE_FR_OR_EN_SUB, enabled)
     suspend fun setMinResolution(res: Int) = vault.putPlain(SecureVault.KEY_MIN_RESOLUTION, res)
+
+    suspend fun saveTastePreferences(prefs: TastePreferences, markOnboardingCompleted: Boolean = true) {
+        val safe = prefs.normalized()
+        vault.putPlain(SecureVault.KEY_HIDDEN_CATEGORIES, TastePreferences.serializeCategories(safe.hiddenCategories))
+        vault.putPlain(SecureVault.KEY_PREFERRED_CATEGORIES, TastePreferences.serializeCategories(safe.preferredCategories))
+        vault.putPlain(SecureVault.KEY_HIDDEN_GENRES, TastePreferences.serializeGenres(safe.hiddenGenres))
+        vault.putPlain(SecureVault.KEY_PREFERRED_GENRES, TastePreferences.serializeGenres(safe.preferredGenres))
+        if (markOnboardingCompleted) {
+            vault.putPlain(SecureVault.KEY_TASTE_ONBOARDING_DONE, true)
+        }
+    }
+
+    suspend fun completeTasteOnboarding() {
+        vault.putPlain(SecureVault.KEY_TASTE_ONBOARDING_DONE, true)
+    }
+
+    suspend fun resetTastePreferences() {
+        saveTastePreferences(TastePreferences.DEFAULT, markOnboardingCompleted = true)
+    }
 
     suspend fun addAddon(addon: StremioAddonEntity) = addonDao.upsert(addon)
     suspend fun toggleAddon(baseUrl: String, enabled: Boolean) = addonDao.setEnabled(baseUrl, enabled)

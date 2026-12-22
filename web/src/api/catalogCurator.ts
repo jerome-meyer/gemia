@@ -1,6 +1,14 @@
 import { DEMO_ANIME, DEMO_MOVIES, DEMO_SERIES } from '../data/demoData.ts';
 import { isFutureIsoDate } from '../engine/releaseStatus.ts';
-import type { MediaItem, MediaType } from '../types/models.ts';
+import {
+  buildTmdbWithoutGenres,
+  DEFAULT_TASTE_PREFERENCES,
+  getActiveCategories,
+  isItemAllowedByTaste,
+  normalizeTastePreferences,
+  resolveActiveCatalogCategory,
+} from '../engine/tastePreferences.ts';
+import type { MediaItem, MediaType, TasteGenre, TastePreferences } from '../types/models.ts';
 import { isAnimeHeuristic, mapMedia, tmdbFetch, type TmdbDto } from './tmdb.ts';
 
 export type CatalogCategory = 'ALL' | 'MOVIE' | 'TV' | 'ANIME';
@@ -98,13 +106,15 @@ export const STYLE_OPTIONS: { id: DiscoveryStyleFilter; label: string; hint: str
   { id: 'SHORT', label: 'Format court', hint: 'Film < 1h40 / Série rapide' },
 ];
 
-interface ShelfRecipe {
+export interface ShelfRecipe {
   id: string;
   title: string;
   subtitle?: string;
   categories: CatalogCategory[];
   endpoint: 'discover/movie' | 'discover/tv' | 'movie/now_playing' | 'tv/on_the_air';
   mediaType: MediaType;
+  isAnimeShelf?: boolean;
+  genres?: TasteGenre[];
   excludeAnime?: boolean;
   maxPage: number;
   params: (isoOneYearAgo: string, isoNinetyDaysAgo: string) => Record<string, string>;
@@ -182,6 +192,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'MOVIE'],
     endpoint: 'discover/movie',
     mediaType: 'MOVIE',
+    genres: ['THRILLER', 'MYSTERY'],
     maxPage: 3,
     params: () => ({
       with_genres: '53,9648',
@@ -215,6 +226,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'MOVIE'],
     endpoint: 'discover/movie',
     mediaType: 'MOVIE',
+    genres: ['SCIFI'],
     maxPage: 3,
     params: () => ({
       with_genres: '878',
@@ -230,6 +242,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'MOVIE'],
     endpoint: 'discover/movie',
     mediaType: 'MOVIE',
+    genres: ['ACTION'],
     maxPage: 3,
     params: (oneYearAgo) => ({
       with_genres: '28',
@@ -247,6 +260,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'MOVIE'],
     endpoint: 'discover/movie',
     mediaType: 'MOVIE',
+    genres: ['THRILLER', 'DRAMA', 'CRIME'],
     maxPage: 2,
     params: () => ({
       with_original_language: 'ko',
@@ -262,6 +276,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'MOVIE'],
     endpoint: 'discover/movie',
     mediaType: 'MOVIE',
+    genres: ['COMEDY'],
     maxPage: 3,
     params: () => ({
       with_genres: '35',
@@ -293,6 +308,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'MOVIE'],
     endpoint: 'discover/movie',
     mediaType: 'MOVIE',
+    genres: ['HORROR'],
     maxPage: 3,
     params: () => ({
       with_genres: '27',
@@ -340,6 +356,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'TV'],
     endpoint: 'discover/tv',
     mediaType: 'TV',
+    genres: ['CRIME', 'MYSTERY'],
     excludeAnime: true,
     maxPage: 3,
     params: () => ({
@@ -356,6 +373,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'TV'],
     endpoint: 'discover/tv',
     mediaType: 'TV',
+    genres: ['SCIFI', 'FANTASY'],
     excludeAnime: true,
     maxPage: 2,
     params: () => ({
@@ -389,6 +407,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'ANIME'],
     endpoint: 'discover/tv',
     mediaType: 'ANIME',
+    isAnimeShelf: true,
     maxPage: 2,
     params: (oneYearAgo) => ({
       with_genres: '16',
@@ -404,6 +423,8 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'ANIME'],
     endpoint: 'discover/tv',
     mediaType: 'ANIME',
+    isAnimeShelf: true,
+    genres: ['ACTION'],
     maxPage: 3,
     params: () => ({
       with_genres: '16,10759',
@@ -420,6 +441,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     categories: ['ALL', 'ANIME'],
     endpoint: 'discover/tv',
     mediaType: 'ANIME',
+    isAnimeShelf: true,
     maxPage: 3,
     params: () => ({
       with_genres: '16',
@@ -437,6 +459,7 @@ const SHELF_RECIPES: ShelfRecipe[] = [
     // IMPORTANT : endpoint discover/movie renvoie des IDs de FILMS TMDB (/movie/{id}),
     // jamais des IDs de séries (/tv/{id}) qui provoqueraient des 404 ou un mauvais titre.
     mediaType: 'MOVIE',
+    isAnimeShelf: true,
     maxPage: 2,
     params: () => ({
       with_genres: '16',
@@ -449,18 +472,67 @@ const SHELF_RECIPES: ShelfRecipe[] = [
   },
 ];
 
+export function selectRecipesForTaste(
+  allRecipes: ShelfRecipe[],
+  category: CatalogCategory,
+  taste: TastePreferences,
+  seed: number,
+  limit = 7,
+): ShelfRecipe[] {
+  const safe = normalizeTastePreferences(taste);
+  const eligible = allRecipes.filter((r) => {
+    if (!r.categories.includes(category)) return false;
+    const effectiveCategory: MediaType = r.isAnimeShelf ? 'ANIME' : r.mediaType;
+    if (safe.hiddenCategories.includes(effectiveCategory)) return false;
+    if (r.genres && r.genres.length > 0 && r.genres.every((g) => safe.hiddenGenres.includes(g))) {
+      return false;
+    }
+    return true;
+  });
+  if (eligible.length === 0) return [];
+
+  const shuffled = seededShuffle(eligible, seed);
+  return shuffled
+    .map((recipe, index) => {
+      const effectiveCategory: MediaType = recipe.isAnimeShelf ? 'ANIME' : recipe.mediaType;
+      let score = 0;
+      if (safe.preferredCategories.includes(effectiveCategory)) score += 2;
+      if (recipe.genres) {
+        score += recipe.genres.filter((g) => safe.preferredGenres.includes(g)).length * 3;
+      }
+      return { recipe, score, index };
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, limit)
+    .map((entry) => entry.recipe);
+}
+
 async function executeRecipe(
   apiKey: string,
   recipe: ShelfRecipe,
   seed: number,
   oneYearAgo: string,
   ninetyDaysAgo: string,
+  taste: TastePreferences,
 ): Promise<CuratedShelf | null> {
   const page = (Math.abs(seed + recipe.id.length * 13) % recipe.maxPage) + 1;
-  const params = {
+  const params: Record<string, string> = {
     ...recipe.params(oneYearAgo, ninetyDaysAgo),
     page: String(page),
   };
+
+  if (recipe.endpoint.startsWith('discover/')) {
+    const effectiveCategory: MediaType = recipe.isAnimeShelf ? 'ANIME' : recipe.mediaType;
+    const extraWithout = buildTmdbWithoutGenres(effectiveCategory, taste, true);
+    if (extraWithout.length > 0) {
+      const existing = (params.without_genres ?? '')
+        .split(',')
+        .map((x) => Number(x.trim()))
+        .filter((n) => Number.isFinite(n) && n > 0);
+      params.without_genres = Array.from(new Set([...existing, ...extraWithout])).join(',');
+    }
+  }
+
   try {
     const res = await tmdbFetch<{ results: TmdbDto[] }>(apiKey, recipe.endpoint, params);
     const items = (res.results ?? [])
@@ -468,7 +540,10 @@ async function executeRecipe(
       .map((dto) => mapMedia(dto, recipe.mediaType))
       .filter(
         (x): x is MediaItem =>
-          x !== null && Boolean(x.posterPath) && !isFutureIsoDate(x.releaseDate),
+          x !== null &&
+          Boolean(x.posterPath) &&
+          !isFutureIsoDate(x.releaseDate) &&
+          isItemAllowedByTaste(x, taste),
       );
 
     if (items.length < 4) return null;
@@ -489,52 +564,95 @@ async function executeRecipe(
 export function buildDemoCatalog(
   category: CatalogCategory,
   manualOffset = 0,
+  taste: TastePreferences = DEFAULT_TASTE_PREFERENCES,
 ): DynamicCatalogPayload {
+  const safeTaste = normalizeTastePreferences(taste);
+  const effectiveCategory = resolveActiveCatalogCategory(category, safeTaste);
   const { seed, label } = computeTimeSeed(manualOffset);
-  const allPool = [...DEMO_MOVIES, ...DEMO_SERIES, ...DEMO_ANIME];
+  const allPool = [...DEMO_MOVIES, ...DEMO_SERIES, ...DEMO_ANIME].filter((i) =>
+    isItemAllowedByTaste(i, safeTaste),
+  );
   const filteredPool =
-    category === 'ALL' ? allPool : allPool.filter((i) => i.mediaType === category);
+    effectiveCategory === 'ALL'
+      ? allPool
+      : allPool.filter((i) => i.mediaType === effectiveCategory);
   const rotated = seededShuffle(filteredPool, seed);
 
-  const shelves: CuratedShelf[] = [];
-  if (category === 'ALL' || category === 'MOVIE') {
-    shelves.push({
-      id: 'demo_movies',
-      title: 'Sorties récentes & Blockbusters',
-      subtitle: 'Sélection cinéma renouvelée automatiquement',
-      items: seededShuffle(DEMO_MOVIES, seed + 1),
+  const shelves: { shelf: CuratedShelf; cat: MediaType }[] = [];
+  if (
+    (effectiveCategory === 'ALL' || effectiveCategory === 'MOVIE') &&
+    !safeTaste.hiddenCategories.includes('MOVIE')
+  ) {
+    const items = DEMO_MOVIES.filter((i) => isItemAllowedByTaste(i, safeTaste));
+    if (items.length > 0) {
+      shelves.push({
+        cat: 'MOVIE',
+        shelf: {
+          id: 'demo_movies',
+          title: 'Sorties récentes & Blockbusters',
+          subtitle: 'Sélection cinéma renouvelée automatiquement',
+          items: seededShuffle(items, seed + 1),
+        },
+      });
+    }
+  }
+  if (
+    (effectiveCategory === 'ALL' || effectiveCategory === 'TV') &&
+    !safeTaste.hiddenCategories.includes('TV')
+  ) {
+    const items = DEMO_SERIES.filter((i) => isItemAllowedByTaste(i, safeTaste));
+    if (items.length > 0) {
+      shelves.push({
+        cat: 'TV',
+        shelf: {
+          id: 'demo_series',
+          title: 'Séries sous haute tension',
+          subtitle: 'Enquêtes, thrillers et mondes futurs',
+          items: seededShuffle(items, seed + 2),
+        },
+      });
+    }
+  }
+  if (
+    (effectiveCategory === 'ALL' || effectiveCategory === 'ANIME') &&
+    !safeTaste.hiddenCategories.includes('ANIME')
+  ) {
+    const items = DEMO_ANIME.filter((i) => isItemAllowedByTaste(i, safeTaste));
+    if (items.length > 0) {
+      shelves.push({
+        cat: 'ANIME',
+        shelf: {
+          id: 'demo_anime',
+          title: 'Animés de la saison & Incontournables',
+          subtitle: 'Découpage saisonnier Cinemeta & Torrentio prêt',
+          items: seededShuffle(items, seed + 3),
+        },
+      });
+    }
+  }
+
+  const orderedShelves = shelves
+    .sort((a, b) => {
+      const aPref = safeTaste.preferredCategories.includes(a.cat) ? 1 : 0;
+      const bPref = safeTaste.preferredCategories.includes(b.cat) ? 1 : 0;
+      return bPref - aPref;
+    })
+    .map((x) => x.shelf);
+
+  const gemItems = filteredPool.filter((i) => i.voteAverage >= 8.2);
+  if (gemItems.length > 0) {
+    orderedShelves.push({
+      id: 'demo_gems',
+      title: 'Pépites cachées très bien notées',
+      subtitle: 'Note supérieure à 8.0',
+      items: seededShuffle(gemItems, seed + 5),
     });
   }
-  if (category === 'ALL' || category === 'TV') {
-    shelves.push({
-      id: 'demo_series',
-      title: 'Séries sous haute tension',
-      subtitle: 'Enquêtes, thrillers et mondes futurs',
-      items: seededShuffle(DEMO_SERIES, seed + 2),
-    });
-  }
-  if (category === 'ALL' || category === 'ANIME') {
-    shelves.push({
-      id: 'demo_anime',
-      title: 'Animés de la saison & Incontournables',
-      subtitle: 'Découpage saisonnier Cinemeta & Torrentio prêt',
-      items: seededShuffle(DEMO_ANIME, seed + 3),
-    });
-  }
-  shelves.push({
-    id: 'demo_gems',
-    title: 'Pépites cachées très bien notées',
-    subtitle: 'Note supérieure à 8.0',
-    items: seededShuffle(
-      filteredPool.filter((i) => i.voteAverage >= 8.2),
-      seed + 5,
-    ),
-  });
 
   return {
     heroPool: rotated.slice(0, 5),
     topTenToday: rotated.slice(0, 10),
-    shelves: shelves.filter((s) => s.items.length > 0),
+    shelves: orderedShelves.filter((s) => s.items.length > 0),
     rotationLabel: label,
     seedUsed: seed,
   };
@@ -544,25 +662,28 @@ export async function loadDynamicCatalog(
   apiKey: string,
   category: CatalogCategory,
   manualOffset = 0,
+  taste: TastePreferences = DEFAULT_TASTE_PREFERENCES,
 ): Promise<DynamicCatalogPayload> {
+  const safeTaste = normalizeTastePreferences(taste);
+  const effectiveCategory = resolveActiveCatalogCategory(category, safeTaste);
   const { seed, label } = computeTimeSeed(manualOffset);
   const oneYearAgo = isoDateDaysAgo(365);
   const ninetyDaysAgo = isoDateDaysAgo(90);
 
   // 1. Top 10 du jour (change toutes les 24h) adapté à l'onglet actif
   let dailyTrending: MediaItem[] = [];
-  if (category === 'MOVIE') {
+  if (effectiveCategory === 'MOVIE') {
     const res = await tmdbFetch<{ results: TmdbDto[] }>(apiKey, 'trending/movie/day');
     dailyTrending = res.results
       .map((d) => mapMedia(d, 'MOVIE'))
       .filter((x): x is MediaItem => x !== null);
-  } else if (category === 'TV') {
+  } else if (effectiveCategory === 'TV') {
     const res = await tmdbFetch<{ results: TmdbDto[] }>(apiKey, 'trending/tv/day');
     dailyTrending = res.results
       .filter((d) => !isAnimeHeuristic(d))
       .map((d) => mapMedia(d, 'TV'))
       .filter((x): x is MediaItem => x !== null);
-  } else if (category === 'ANIME') {
+  } else if (effectiveCategory === 'ANIME') {
     const res = await tmdbFetch<{ results: TmdbDto[] }>(apiKey, 'discover/tv', {
       with_genres: '16',
       with_original_language: 'ja',
@@ -583,26 +704,43 @@ export async function loadDynamicCatalog(
       .filter((x): x is MediaItem => x !== null);
   }
 
-  const releasedDaily = dailyTrending.filter((i) => !isFutureIsoDate(i.releaseDate));
-  const dailyBase = releasedDaily.length >= 6 ? releasedDaily : dailyTrending;
-  const withBackdrop = dailyBase.filter((i) => Boolean(i.backdropPath));
-  const heroPool = seededShuffle(withBackdrop.slice(0, 10), seed).slice(0, 6);
-  const topTenToday = dailyBase.filter((i) => Boolean(i.posterPath)).slice(0, 10);
+  dailyTrending = dailyTrending.filter((i) => isItemAllowedByTaste(i, safeTaste));
 
-  // 2. Sélection rotative de 7 collections éditoriales adaptées à la catégorie
-  const eligibleRecipes = SHELF_RECIPES.filter((r) => r.categories.includes(category));
-  const pickedRecipes = seededShuffle(eligibleRecipes, seed).slice(0, 7);
+  // 2. Sélection rotative de 7 collections éditoriales adaptées à la catégorie et aux goûts
+  const pickedRecipes = selectRecipesForTaste(SHELF_RECIPES, effectiveCategory, safeTaste, seed, 7);
 
   const rawShelves = await Promise.all(
     pickedRecipes.map((recipe, idx) =>
-      executeRecipe(apiKey, recipe, seed + idx * 17, oneYearAgo, ninetyDaysAgo),
+      executeRecipe(apiKey, recipe, seed + idx * 17, oneYearAgo, ninetyDaysAgo, safeTaste),
     ),
   );
+  const shelves = rawShelves.filter((s): s is CuratedShelf => s !== null);
+
+  const seenKeys = new Set<string>();
+  const dedupe = (list: MediaItem[]) =>
+    list.filter((item) => {
+      const k = `${item.mediaType}:${item.id}`;
+      if (seenKeys.has(k)) return false;
+      seenKeys.add(k);
+      return true;
+    });
+
+  const releasedDaily = dailyTrending.filter((i) => !isFutureIsoDate(i.releaseDate));
+  const dailyBase = releasedDaily.length >= 4 ? releasedDaily : dailyTrending;
+  const combinedPool = dedupe([...dailyBase, ...shelves.flatMap((s) => s.items)]);
+
+  const withBackdrop = dailyBase.filter((i) => Boolean(i.backdropPath));
+  const fallbackBackdrop = combinedPool.filter((i) => Boolean(i.backdropPath));
+  const heroPool = seededShuffle(
+    (withBackdrop.length > 0 ? withBackdrop : fallbackBackdrop).slice(0, 10),
+    seed,
+  ).slice(0, 6);
+  const topTenToday = combinedPool.filter((i) => Boolean(i.posterPath)).slice(0, 10);
 
   return {
     heroPool: heroPool.length > 0 ? heroPool : topTenToday.slice(0, 5),
     topTenToday,
-    shelves: rawShelves.filter((s): s is CuratedShelf => s !== null),
+    shelves,
     rotationLabel: label,
     seedUsed: seed,
   };
@@ -669,6 +807,9 @@ async function fetchSingleTypeRecommendations(
   chosenType: MediaType,
   filters: RecommendationFilters,
   surpriseMe: boolean,
+  taste: TastePreferences,
+  ignoreHiddenCategories: boolean,
+  ignoreHiddenGenres: boolean,
 ): Promise<MediaItem[]> {
   const isMovie = chosenType === 'MOVIE';
   const endpoint = isMovie ? 'discover/movie' : 'discover/tv';
@@ -686,8 +827,11 @@ async function fetchSingleTypeRecommendations(
   if (chosenType === 'ANIME') {
     genreParts.push('16');
     params.with_original_language = 'ja';
-  } else if (chosenType === 'TV') {
-    params.without_genres = '16';
+  }
+
+  const withoutIds = buildTmdbWithoutGenres(chosenType, taste, !ignoreHiddenGenres);
+  if (withoutIds.length > 0) {
+    params.without_genres = withoutIds.join(',');
   }
 
   if (!surpriseMe) {
@@ -762,14 +906,20 @@ async function fetchSingleTypeRecommendations(
     .map((d) => mapMedia(d, chosenType))
     .filter(
       (x): x is MediaItem =>
-        x !== null && Boolean(x.posterPath || x.backdropPath) && !isFutureIsoDate(x.releaseDate),
+        x !== null &&
+        Boolean(x.posterPath || x.backdropPath) &&
+        !isFutureIsoDate(x.releaseDate) &&
+        isItemAllowedByTaste(x, taste, {
+          ignoreHiddenCategories,
+          ignoreHiddenGenres,
+        }),
     );
 }
 
 /**
  * Moteur « Propose-moi un film / série / animé » :
- * - Mode surpriseMe = true (« Sans idée ») : pioche aléatoirement un excellent titre (Film, Série ou Animé)
- *   jamais proposé dans la session ni déjà vu.
+ * - Mode surpriseMe = true (« Sans idée ») : pioche aléatoirement un excellent titre
+ *   parmi les catégories et genres non masqués, jamais proposé dans la session ni déjà vu.
  * - Mode filtré : combine Format + Ambiance/Genre + Époque + Profil (Valeur sûre, Pépite cachée, Court...).
  */
 export async function fetchRecommendationPool(
@@ -777,13 +927,24 @@ export async function fetchRecommendationPool(
   filters: RecommendationFilters,
   surpriseMe: boolean,
   demoMode: boolean,
+  taste: TastePreferences = DEFAULT_TASTE_PREFERENCES,
 ): Promise<MediaItem[]> {
+  const safeTaste = normalizeTastePreferences(taste);
+  const chosenFormats = filters.formats.filter((f): f is MediaType => f !== 'ALL') as MediaType[];
+  const hasExplicitFormats = !surpriseMe && chosenFormats.length > 0;
+  const hasExplicitMoods = !surpriseMe && filters.moods.some((m) => m !== 'ANY');
+
   if (demoMode || !apiKey.trim()) {
-    const all = [...DEMO_MOVIES, ...DEMO_SERIES, ...DEMO_ANIME];
+    const all = [...DEMO_MOVIES, ...DEMO_SERIES, ...DEMO_ANIME].filter((item) =>
+      isItemAllowedByTaste(item, safeTaste, {
+        ignoreHiddenCategories: hasExplicitFormats,
+        ignoreHiddenGenres: hasExplicitMoods,
+      }),
+    );
     const byType =
-      surpriseMe || filters.formats.length === 0
+      !hasExplicitFormats
         ? all
-        : all.filter((item) => filters.formats.includes(item.mediaType as CatalogCategory));
+        : all.filter((item) => chosenFormats.includes(item.mediaType));
 
     if (surpriseMe) {
       return seededShuffle(byType, Math.floor(Math.random() * 100_000));
@@ -807,11 +968,20 @@ export async function fetchRecommendationPool(
     return seededShuffle(pool, Math.floor(Math.random() * 100_000));
   }
 
-  // Mélange réellement les formats choisis (tous si aucun)
-  const chosen = filters.formats.filter((f): f is MediaType => f !== 'ALL') as MediaType[];
-  const types: MediaType[] = surpriseMe || chosen.length === 0 ? ['MOVIE', 'TV', 'ANIME'] : chosen;
+  // Mélange réellement les formats choisis (toutes catégories actives si aucun)
+  const types: MediaType[] = hasExplicitFormats ? chosenFormats : getActiveCategories(safeTaste);
   const settled = await Promise.allSettled(
-    types.map((t) => fetchSingleTypeRecommendations(apiKey, t, filters, surpriseMe)),
+    types.map((t) =>
+      fetchSingleTypeRecommendations(
+        apiKey,
+        t,
+        filters,
+        surpriseMe,
+        safeTaste,
+        hasExplicitFormats,
+        hasExplicitMoods,
+      ),
+    ),
   );
   const merged: MediaItem[] = [];
   for (const res of settled) {

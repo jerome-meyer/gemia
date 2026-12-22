@@ -54,6 +54,11 @@ class SecureVault(private val context: Context) {
         val KEY_REQUIRE_FR_OR_EN_SUB = booleanPreferencesKey("require_fr_or_en_sub")
         val KEY_MIN_RESOLUTION = intPreferencesKey("min_resolution")
         val KEY_PREFERRED_AUDIO = stringPreferencesKey("preferred_audio")
+        val KEY_HIDDEN_CATEGORIES = stringPreferencesKey("taste_hidden_categories")
+        val KEY_PREFERRED_CATEGORIES = stringPreferencesKey("taste_preferred_categories")
+        val KEY_HIDDEN_GENRES = stringPreferencesKey("taste_hidden_genres")
+        val KEY_PREFERRED_GENRES = stringPreferencesKey("taste_preferred_genres")
+        val KEY_TASTE_ONBOARDING_DONE = booleanPreferencesKey("taste_onboarding_done")
     }
 
     private val masterKey: SecretKey by lazy { getOrCreateKey() }

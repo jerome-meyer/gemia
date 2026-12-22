@@ -14,6 +14,7 @@ import {
 import { HorizontalShelf } from '../components/HorizontalShelf.tsx';
 import { PosterCard } from '../components/MediaCards.tsx';
 import { DEMO_ANIME, DEMO_MOVIES, DEMO_SERIES } from '../data/demoData.ts';
+import { isItemAllowedByTaste } from '../engine/tastePreferences.ts';
 import type { AppSettings, MediaItem, MediaType } from '../types/models.ts';
 
 export interface DiscoveryShelf {
@@ -249,10 +250,11 @@ export function SearchScreen({
         ) : (
           <div className="space-y-8">
             {(shelvesCache ?? []).map((shelf) => {
-              const items =
-                typeFilter === 'ALL'
-                  ? shelf.items
-                  : shelf.items.filter((i) => i.mediaType === typeFilter);
+              const items = shelf.items.filter(
+                (i) =>
+                  isItemAllowedByTaste(i, settings.tastePreferences) &&
+                  (typeFilter === 'ALL' || i.mediaType === typeFilter),
+              );
               if (items.length === 0) return null;
               return (
                 <HorizontalShelf

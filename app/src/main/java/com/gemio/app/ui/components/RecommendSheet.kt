@@ -97,6 +97,7 @@ import com.gemio.app.data.remote.MoodGenreFilter
 import com.gemio.app.data.remote.RecommendationFilters
 import com.gemio.app.domain.model.MediaItem
 import com.gemio.app.domain.model.MediaType
+import com.gemio.app.domain.model.TastePreferences
 import com.gemio.app.ui.theme.GemioColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -143,6 +144,16 @@ fun RecommendSheet(
     val seenInSession = remember { mutableStateListOf<String>().apply { addAll(container.discoveryHistory.snapshot()) } }
 
     val tmdbKey = settings?.tmdbApiKey?.trim().orEmpty()
+    val taste = settings?.tastePreferences ?: TastePreferences.DEFAULT
+    val tasteSignature = remember(taste) { taste.signature() }
+
+    LaunchedEffect(tasteSignature) {
+        pool = emptyList()
+        if (currentPick != null && !TastePreferences.isItemAllowed(currentPick!!, taste)) {
+            currentPick = null
+            revealStage = RevealStage.IDLE
+        }
+    }
 
     fun rollSuggestion(
         targetMode: RecommenderMode,
@@ -191,7 +202,8 @@ fun RecommendSheet(
                         fetched = container.catalogCurator.fetchRecommendationPool(
                             apiKey = tmdbKey,
                             filters = targetFilters,
-                            surpriseMe = targetMode == RecommenderMode.SURPRISE
+                            surpriseMe = targetMode == RecommenderMode.SURPRISE,
+                            taste = taste
                         )
                         fresh = fetched.filter { item ->
                             val k = "${item.mediaType.name}:${item.id}"

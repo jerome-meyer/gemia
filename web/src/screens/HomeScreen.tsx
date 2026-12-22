@@ -19,6 +19,7 @@ import {
   type CatalogCategory,
   type DynamicCatalogPayload,
 } from '../api/catalogCurator.ts';
+import { getTasteSignature } from '../engine/tastePreferences.ts';
 import { HorizontalShelf } from '../components/HorizontalShelf.tsx';
 import { ContinueWatchingCard, PosterCard } from '../components/MediaCards.tsx';
 import { TopTenShelf } from '../components/TopTenShelf.tsx';
@@ -77,11 +78,15 @@ export function HomeScreen({
 
   const hasTmdb = Boolean(settings.tmdbApiKey.trim());
   const effectiveProgress = demoMode ? DEMO_PROGRESS : continueWatching;
+  const tasteSignature = useMemo(
+    () => getTasteSignature(settings.tastePreferences),
+    [settings.tastePreferences],
+  );
 
   const fetchCatalog = useCallback(
     async (offset: number) => {
       if (demoMode || !settings.tmdbApiKey.trim()) {
-        setCatalog(buildDemoCatalog(category, offset));
+        setCatalog(buildDemoCatalog(category, offset, settings.tastePreferences));
         setHeroIdx(0);
         setError(null);
         return;
@@ -90,7 +95,12 @@ export function HomeScreen({
       setLoading(true);
       setError(null);
       try {
-        const res = await loadDynamicCatalog(settings.tmdbApiKey, category, offset);
+        const res = await loadDynamicCatalog(
+          settings.tmdbApiKey,
+          category,
+          offset,
+          settings.tastePreferences,
+        );
         setCatalog(res);
         setHeroIdx(0);
       } catch (err) {
@@ -99,7 +109,8 @@ export function HomeScreen({
         setLoading(false);
       }
     },
-    [category, demoMode, settings.tmdbApiKey],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [category, demoMode, settings.tmdbApiKey, tasteSignature],
   );
 
   useEffect(() => {
