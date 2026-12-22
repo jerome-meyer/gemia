@@ -4,6 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Gemio — Streaming Cinéma, Séries &amp; Animés</title>
+    <script>
+      if (location.search.indexOf('playerHud=1') !== -1) {
+        document.documentElement.classList.add('player-hud-mode');
+      }
+    </script>
     <meta name="theme-color" content="#0b0b0e" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

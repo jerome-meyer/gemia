@@ -90,6 +90,7 @@ export function App() {
 
   const [nativePlayback, setNativePlayback] = useState<ActivePlaybackContext | null>(null);
   const [desktopPlayback, setDesktopPlayback] = useState<ActivePlaybackContext | null>(null);
+  const [desktopEmbedded, setDesktopEmbedded] = useState(false);
   const [desktopPosSec, setDesktopPosSec] = useState(0);
   const [desktopDurSec, setDesktopDurSec] = useState(0);
   const [desktopStatusMsg, setDesktopStatusMsg] = useState<string | null>(null);
@@ -275,22 +276,33 @@ export function App() {
       setDesktopStatusMsg('Ouverture de MPV…');
       setDesktopErrorMsg(null);
 
+      const sourceBadge = [
+        playback.source.resolutionLabel,
+        playback.source.hdrTag,
+        playback.source.audio.label,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
       const res = await bridge.playWithMpv({
         url: playback.streamUrl,
         title: playback.title,
         subtitle: playback.subtitle,
+        sourceBadge: sourceBadge || null,
         startSeconds: startSec,
         nextEpisodeLabel: nextTarget?.code ?? null,
         voiceBoost: store.settings.voiceBoostEnabled,
       });
       if (!res.ok) {
+        setDesktopEmbedded(false);
         setDesktopStatusMsg(null);
         setDesktopErrorMsg(res.error || 'Impossible de lancer MPV');
       } else {
+        setDesktopEmbedded(Boolean(res.embedded));
         setDesktopStatusMsg('Lecture en cours');
       }
     },
-    [store.progress],
+    [store.progress, store.settings.voiceBoostEnabled],
   );
 
   const handlePlayNextEpisode = useCallback(async () => {
@@ -302,6 +314,11 @@ export function App() {
     if (isDesktopCtx) {
       setDesktopStatusMsg(`Recherche ${nextEpisodeTarget.code}…`);
       setDesktopErrorMsg(null);
+      void getDesktopBridge()?.syncHudSession?.({
+        resolvingNextEpisode: true,
+        statusMessage: `Recherche ${nextEpisodeTarget.code}…`,
+        errorMessage: null,
+      });
     }
     try {
       const nextResolved = await resolveNextEpisodeSameProvider({
@@ -339,10 +356,18 @@ export function App() {
             nextEpisodeTarget.season,
             nextEpisodeTarget.episode,
           );
+          const nextSourceBadge = [
+            nextResolved.source.resolutionLabel,
+            nextResolved.source.hdrTag,
+            nextResolved.source.audio.label,
+          ]
+            .filter(Boolean)
+            .join(' · ');
           const res = await bridge.loadNextInMpv({
             url: nextResolved.streamUrl,
             title: nextResolved.title,
             subtitle: nextResolved.subtitle,
+            sourceBadge: nextSourceBadge || null,
             startSeconds: 0,
             nextEpisodeLabel: afterNext?.code ?? null,
             voiceBoost: store.settings.voiceBoostEnabled,
@@ -350,7 +375,12 @@ export function App() {
           if (!res.ok) {
             setDesktopErrorMsg(res.error || 'Impossible de charger l’épisode suivant dans MPV');
             setDesktopStatusMsg(null);
+            void bridge.syncHudSession?.({
+              errorMessage: res.error || 'Impossible de charger l’épisode suivant dans MPV',
+              statusMessage: null,
+            });
           } else {
+            setDesktopEmbedded(Boolean(res.embedded ?? desktopEmbedded));
             setDesktopStatusMsg('Lecture en cours');
           }
         } else {
@@ -379,11 +409,16 @@ export function App() {
       }
     } finally {
       setResolvingNextEpisode(false);
+      if (isDesktopCtx) {
+        void getDesktopBridge()?.syncHudSession?.({ resolvingNextEpisode: false });
+      }
     }
-  }, [desktopPlayback, nativePlayback, nextEpisodeTarget, resolvingNextEpisode, store.addons, store.settings]);
+  }, [desktopEmbedded, desktopPlayback, nativePlayback, nextEpisodeTarget, resolvingNextEpisode, store.addons, store.settings]);
 
   const handlePlayNextRef = useRef(handlePlayNextEpisode);
   handlePlayNextRef.current = handlePlayNextEpisode;
+  const voiceBoostSettingRef = useRef(store.settings.voiceBoostEnabled);
+  voiceBoostSettingRef.current = store.settings.voiceBoostEnabled;
 
   // Écoute temps réel des événements IPC MPV sur Windows/Desktop
   useEffect(() => {
@@ -394,6 +429,9 @@ export function App() {
       if (ev.type === 'started') {
         setDesktopStatusMsg('Lecture en cours');
         setDesktopErrorMsg(null);
+        if (typeof ev.embedded === 'boolean') {
+          setDesktopEmbedded(ev.embedded);
+        }
       } else if (ev.type === 'progress') {
         desktopPosRef.current = ev.positionSec;
         desktopDurRef.current = ev.durationSec;
@@ -404,21 +442,41 @@ export function App() {
           desktopLastSavedAtRef.current = now;
           saveDesktopWatchProgress(ctx, ev.positionSec, ev.durationSec);
         }
+      } else if (ev.type === 'state') {
+        if (
+          typeof ev.voiceBoost === 'boolean' &&
+          ev.voiceBoost !== voiceBoostSettingRef.current
+        ) {
+          store.updateSettings({ voiceBoostEnabled: ev.voiceBoost });
+        }
       } else if (ev.type === 'ended') {
         saveDesktopWatchProgress(ctx, desktopPosRef.current, desktopDurRef.current);
         setDesktopStatusMsg(ev.reason === 'eof' ? 'Lecture terminée' : 'Lecture arrêtée');
       } else if (ev.type === 'next-requested') {
         void handlePlayNextRef.current();
+      } else if (ev.type === 'switch-vlc-requested') {
+        const cur = desktopPlaybackRef.current;
+        if (cur) {
+          saveDesktopWatchProgress(cur, desktopPosRef.current, desktopDurRef.current);
+          void bridge.stopMpv();
+          setDesktopEmbedded(false);
+          setDesktopPlayback(null);
+          void bridge.playWithVlc({
+            url: cur.playback.streamUrl,
+            title: cur.playback.title,
+          });
+        }
       } else if (ev.type === 'error') {
         setDesktopErrorMsg(ev.message);
         setDesktopStatusMsg(null);
       } else if (ev.type === 'closed') {
         saveDesktopWatchProgress(ctx, desktopPosRef.current, desktopDurRef.current);
+        setDesktopEmbedded(false);
         setDesktopPlayback(null);
         setDesktopStatusMsg(null);
       }
     });
-  }, [saveDesktopWatchProgress]);
+  }, [saveDesktopWatchProgress, store]);
 
   // Vérification silencieuse d'une mise à jour Windows Desktop au démarrage
   useEffect(() => {
@@ -667,35 +725,43 @@ export function App() {
         }}
       />
 
-      <DesktopPlayerBar
-        playback={desktopPlayback?.playback ?? null}
-        positionSec={desktopPosSec}
-        durationSec={desktopDurSec}
-        statusMessage={desktopStatusMsg}
-        errorMessage={desktopErrorMsg}
-        nextEpisodeLabel={desktopPlayback ? nextEpisodeTarget?.code ?? null : null}
-        resolvingNextEpisode={resolvingNextEpisode}
-        onPlayNextEpisode={
-          desktopPlayback && nextEpisodeTarget ? () => void handlePlayNextEpisode() : undefined
-        }
-        onSwitchToVlc={() => {
-          const cur = desktopPlayback;
-          const bridge = getDesktopBridge();
-          if (!cur || !bridge) return;
-          void bridge.stopMpv();
-          setDesktopPlayback(null);
-          void bridge.playWithVlc({
-            url: cur.playback.streamUrl,
-            title: cur.playback.title,
-          });
-        }}
-        onStop={() => {
-          void getDesktopBridge()?.stopMpv();
-          setDesktopPlayback(null);
-          setDesktopStatusMsg(null);
-          setDesktopErrorMsg(null);
-        }}
-      />
+      {desktopPlayback && desktopEmbedded && (
+        <div className="fixed inset-0 z-50 bg-black" aria-hidden="true" />
+      )}
+
+      {!desktopEmbedded && (
+        <DesktopPlayerBar
+          playback={desktopPlayback?.playback ?? null}
+          positionSec={desktopPosSec}
+          durationSec={desktopDurSec}
+          statusMessage={desktopStatusMsg}
+          errorMessage={desktopErrorMsg}
+          nextEpisodeLabel={desktopPlayback ? nextEpisodeTarget?.code ?? null : null}
+          resolvingNextEpisode={resolvingNextEpisode}
+          onPlayNextEpisode={
+            desktopPlayback && nextEpisodeTarget ? () => void handlePlayNextEpisode() : undefined
+          }
+          onSwitchToVlc={() => {
+            const cur = desktopPlayback;
+            const bridge = getDesktopBridge();
+            if (!cur || !bridge) return;
+            void bridge.stopMpv();
+            setDesktopEmbedded(false);
+            setDesktopPlayback(null);
+            void bridge.playWithVlc({
+              url: cur.playback.streamUrl,
+              title: cur.playback.title,
+            });
+          }}
+          onStop={() => {
+            void getDesktopBridge()?.stopMpv();
+            setDesktopEmbedded(false);
+            setDesktopPlayback(null);
+            setDesktopStatusMsg(null);
+            setDesktopErrorMsg(null);
+          }}
+        />
+      )}
 
       {!demoMode && !store.settings.hasCompletedTasteOnboarding && (
         <TasteOnboardingModal

@@ -97,43 +97,6 @@ jobs:
           Write-Host "MPV prêt dans $mpvDest :"
           Get-ChildItem -Path $mpvDest | Select-Object Name, Length
 
-      - name: Download bundled uosc modern UI for MPV
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $headers = @{ 'User-Agent' = 'gemio-desktop-builder' }
-          if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
-
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/tomasklaen/uosc/releases/latest" -Headers $headers
-          $asset = $rel.assets | Where-Object { $_.name -eq 'uosc.zip' } | Select-Object -First 1
-          if (-not $asset) {
-            throw "Impossible de trouver uosc.zip dans la dernière release de tomasklaen/uosc"
-          }
-
-          $tmpDir = Join-Path $env:RUNNER_TEMP "uosc-dl"
-          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-          $zipPath = Join-Path $tmpDir "uosc.zip"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -Headers $headers
-
-          $extractDir = Join-Path $tmpDir "extracted"
-          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
-
-          $cfgDest = "desktop/mpv-config"
-          New-Item -ItemType Directory -Force -Path "$cfgDest/scripts" | Out-Null
-          New-Item -ItemType Directory -Force -Path "$cfgDest/fonts" | Out-Null
-
-          if (Test-Path "$extractDir/scripts/uosc") {
-            Copy-Item -Path "$extractDir/scripts/uosc" -Destination "$cfgDest/scripts/uosc" -Recurse -Force
-          } else {
-            throw "Dossier scripts/uosc introuvable dans uosc.zip"
-          }
-          if (Test-Path "$extractDir/fonts") {
-            Copy-Item -Path "$extractDir/fonts/*" -Destination "$cfgDest/fonts" -Recurse -Force
-          }
-
-          Write-Host "uosc prêt dans $cfgDest :"
-          Get-ChildItem -Path "$cfgDest/scripts/uosc" | Select-Object Name
-
       - name: Install desktop dependencies & build Windows .exe
         working-directory: desktop
         run: |
@@ -161,7 +124,7 @@ jobs:
           $commits
 
           ### Inclus
-          - **Lecteur MPV modernisé (uosc)** : menus cliquables Audio & Sous-titres, bouton Voix claires PC (5.1 → Stéréo), bouton Épisode suivant.
+          - **Lecteur cinéma intégré Gemio Liquid Glass** : MPV embarqué dans une seule fenêtre avec HUD transparent, bouton Voix ON/OFF en direct (5.1 → Stéréo), menus Audio & Sous-titres, vitesse et Épisode suivant.
           - **Mises à jour semi-automatiques** : vérification au lancement avec aperçu des nouveautés et conservation de vos clés API.
           - **Secours VLC en 1 clic** sans fichier ``.m3u``.
           "@

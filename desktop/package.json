@@ -40,11 +40,6 @@
         "from": "resources/mpv",
         "to": "mpv",
         "filter": ["**/*"]
-      },
-      {
-        "from": "mpv-config",
-        "to": "mpv-config",
-        "filter": ["**/*"]
       }
     ],
     "win": {
